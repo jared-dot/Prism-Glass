@@ -1,0 +1,33 @@
+@Composable internal fun LyricsPanel(catalog:DesktopCatalog,key:String?,position:Double,seek:(Double)->Unit,reduced:Boolean=false) {
+    var lyrics by remember(key) { mutableStateOf<DesktopLyrics?>(null) }
+    var error by remember(key) { mutableStateOf<String?>(null) }
+    var reload by remember(key) { mutableIntStateOf(0) }
+    LaunchedEffect(key,reload) {
+        if(key==null) { error="Play a track to see its lyrics";return@LaunchedEffect }
+        error=null;lyrics=null
+        try { lyrics=catalog.lyrics(key) } catch(e:CancellationException) { throw e } catch(e:Exception) { error="Lyrics unavailable (${e.javaClass.simpleName})" }
+    }
+    val data=lyrics
+    if(error!=null) Column {Text(error.orEmpty(),color=MaterialTheme.colorScheme.onSurfaceVariant);if(key!=null)TextButton(onClick={reload++}){Text("Retry")}}
+    else if(data==null) CircularProgressIndicator()
+    else if(data.lines.isEmpty()) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){Text(data.plain.orEmpty(),fontSize=18.sp)}
+    else {
+        val list=rememberLazyListState()
+        val ms=(position*1000).toLong()
+        val active=data.indexAt(ms)
+        val ink=MaterialTheme.colorScheme.onSurface
+        val inactive=MaterialTheme.colorScheme.onSurfaceVariant
+        LaunchedEffect(active,reduced) { if(active>=0) { val target=(active-1).coerceAtLeast(0);if(reduced)list.scrollToItem(target)else list.animateScrollToItem(target) } }
+        LazyColumn(state=list,verticalArrangement=Arrangement.spacedBy(14.dp)) { itemsIndexed(data.lines) { i,line ->
+            val highlight by androidx.compose.animation.animateColorAsState(if(i==active)ink else inactive,if(reduced)androidx.compose.animation.core.snap() else tween(180),label="lyric line ink")
+            val content=androidx.compose.ui.text.buildAnnotatedString {
+                if(line.gap)append("•••")
+                else if(i==active && line.words.isNotEmpty())line.words.forEach { w ->
+                    val fraction=if(w.endMs<=w.startMs)if(ms>=w.startMs)1f else 0f else ((ms-w.startMs).toFloat()/(w.endMs-w.startMs)).coerceIn(0f,1f)
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color=lerp(inactive,ink,fraction)));append(w.text);pop()
+                } else append(line.text)
+            }
+            Text(content,Modifier.fillMaxWidth().clickable { seek(line.ms/1000.0) },fontSize=18.sp,fontWeight=FontWeight.SemiBold,color=highlight,textAlign=if(line.alignEnd)androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Start)
+        } }
+    }
+}
