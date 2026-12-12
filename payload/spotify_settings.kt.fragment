@@ -1,9 +1,0 @@
-                        SpotifySettingsPanel(spotify, reduced) { imported ->
-                            libraryMutationLock.lock()
-                            try {
-                                playlists=withContext(Dispatchers.IO){desktopLibrary.merge(imported.playlists)};libraryLoaded=true
-                                favorites=favorites+imported.favorites;store.list("favorites",favorites.toList())
-                                history=(imported.history+history).distinct();store.list("history",history)
-                                message="Spotify import: ${imported.matched} sure matches, ${imported.unmatched} unresolved."
-                            } finally {libraryMutationLock.unlock()}
-                        }
