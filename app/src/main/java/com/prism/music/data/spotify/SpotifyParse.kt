@@ -145,6 +145,27 @@ object SpotifyParse {
         return SpotifyPage(list, o.str("next"), o["total"]?.jsonPrimitive?.intOrNull ?: list.size)
     }
 
+    /** Strict reader used only by linked mirrors. Missing page metadata or malformed tracks are not an empty playlist. */
+    fun completePlaylistPage(body: String): SpotifyPage<SpotifyTrack?> {
+        val root=obj(body)
+        val items=root["items"] as? JsonArray ?: error("Spotify playlist items missing")
+        val total=root["total"]?.jsonPrimitive?.intOrNull?.takeIf{it>=0} ?: error("Spotify playlist total missing")
+        require(root.containsKey("next")) { "Spotify pagination metadata missing" }
+        val next=root["next"]?.jsonPrimitive?.contentOrNull
+        val list=items.map { row ->
+            val entry=row as? JsonObject ?: error("Invalid Spotify playlist entry")
+            if(entry["is_local"]?.jsonPrimitive?.booleanOrNull==true) null else {
+                val item=entry["item"] ?: entry["track"] ?: error("Spotify track field missing")
+                if(item is JsonNull) null else {
+                    val trackObject=item as? JsonObject ?: error("Invalid Spotify track")
+                    if(trackObject.str("type")=="episode" || trackObject["is_local"]?.jsonPrimitive?.booleanOrNull==true) null
+                    else track(item) ?: error("Invalid Spotify recording")
+                }
+            }
+        }
+        return SpotifyPage(list,next,total)
+    }
+
     fun savedTracks(body: String): SpotifyPage<SavedTrack> {
         val o = obj(body)
         val list = o.arr("items").mapNotNull { e ->

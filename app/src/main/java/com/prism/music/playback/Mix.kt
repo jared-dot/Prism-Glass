@@ -1253,15 +1253,7 @@ class MixEngine(
          * known yet). A song that fades out is crossfaded over its fade (so it's heard dying away under the next one,
          * not cut off); an abrupt ending runs into a quiet intro over that intro; two hard edges just touch briefly.
          */
-        fun autoLengthMs(ending: Tempo?, next: Tempo?): Long {
-            val fade = ending?.fadeOutMs?.takeIf { it >= 0 } ?: return AUTO_UNKNOWN_MS
-            val intro = next?.quietIntroMs?.takeIf { it >= 0 } ?: 0L
-            return when {
-                fade >= AUTO_SHORT_MS -> fade
-                intro >= AUTO_SHORT_MS -> minOf(intro, AUTO_INTRO_MAX_MS)
-                else -> AUTO_SHORT_MS
-            }.coerceIn(AUTO_SHORT_MS, AUTO_MAX_MS)
-        }
+        fun autoLengthMs(ending: Tempo?, next: Tempo?): Long = MixLengths.autoLengthMs(ending,next)
 
         /**
          * #432: whether a blend refused [atMs] into its song, with [wasNext] up next, is still refused at [positionMs] with

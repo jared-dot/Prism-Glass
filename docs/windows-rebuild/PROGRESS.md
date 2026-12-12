@@ -21,3 +21,6 @@ Use [HANDOFF](HANDOFF.md) for current work, [FEATURE-PARITY](FEATURE-PARITY.md) 
 - Removed obsolete tracked split source archive, unreferenced promotional media and historical delivery package; retained referenced assets, source, dependencies and attribution. Updated ignore rules.
 - New revision not committed or pushed by ChatGPT. Targeted standalone Kotlin, SQLite and syntax checks passed; full Gradle and platform tests remain unverified. See VALIDATION and NORMAL-CHAT-CONTINUATION.
 
+## Post-c502ede6 owner update
+
+Source implemented: account-scoped Spotify linked playlist snapshot publication + refresh/review; persisted original audio analysis, original DJ queue sequencing and bounded same-rate automatic blend placement in desktop PCM producer; schema 5/6; measured smart rules and transactional tag rename. Canonical source allowlist expanded to 58 files, redundant desktop algorithm copies removed. Same-version KMP module resolution workaround, expanded Android regression selection. Tests and exact gaps in VALIDATION.md and CODEX-FINAL-VERIFICATION.md. No remote write, build artifact or version bump. Original MASTER-SPEC and workspace retained unchanged.

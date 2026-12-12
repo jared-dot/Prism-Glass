@@ -45,6 +45,10 @@ internal class DesktopLibrary(
     val listeningRevision = playChanges.asStateFlow()
     private val folderChanges = MutableStateFlow(0L)
     val folderRevision = folderChanges.asStateFlow()
+    private val mirrorChanges = MutableStateFlow(0L)
+    val mirrorRevision = mirrorChanges.asStateFlow()
+    private val analysisChanges = MutableStateFlow(0L)
+    val analysisRevision = analysisChanges.asStateFlow()
 
     @Synchronized
     private fun <T> transaction(block: (Connection) -> T): T {
@@ -85,6 +89,10 @@ internal class DesktopLibrary(
                 s.execute("CREATE TABLE song_tags (songId TEXT NOT NULL, tag TEXT NOT NULL COLLATE NOCASE, addedAt INTEGER NOT NULL, PRIMARY KEY(songId,tag))")
                 s.execute("CREATE INDEX song_tags_name ON song_tags(tag)")
             }
+            if (version < 5) {
+                s.execute("CREATE TABLE IF NOT EXISTS spotify_links (account TEXT NOT NULL, spotify_id TEXT NOT NULL, local_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL, snapshot TEXT NOT NULL, accepted_snapshot TEXT, tracks TEXT NOT NULL, unresolved INTEGER NOT NULL, checked_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,spotify_id))")
+            }
+            if(version < 6) s.execute("CREATE TABLE IF NOT EXISTS track_analysis (track TEXT PRIMARY KEY NOT NULL, identity TEXT NOT NULL, value TEXT NOT NULL)")
             s.execute("PRAGMA user_version = $SCHEMA_VERSION")
         }
     }
@@ -215,7 +223,7 @@ internal class DesktopLibrary(
     fun playlists(): List<DesktopPlaylist> = transaction(::readPlaylists)
     fun playlistBackup() = transaction { c -> readPlaylists(c) to readFolders(c) }
     fun merge(values: List<DesktopPlaylist>, folders: List<PlaylistFolder> = emptyList()): List<DesktopPlaylist> = transaction { c ->
-        values.forEach { mergePlaylist(c, it) }
+        values.filterNot { linkedLocal(c,it.id) }.forEach { mergePlaylist(c, it) }
         if (folders.isNotEmpty()) {
             val existing = readFolders(c)
             val byId = existing.associateBy { it.id }
@@ -232,7 +240,7 @@ internal class DesktopLibrary(
     }
     private fun changeTracks(id: String, change: (List<String>) -> List<String>): List<DesktopPlaylist> = transaction { c ->
         val old = readPlaylist(c, id)
-        if (old != null && old.smart == null) {
+        if (old != null && old.smart == null && !linkedLocal(c,id)) {
             val updated = change(old.tracks).distinct()
             if (updated != old.tracks) {
                 check(old.updatedAt < Long.MAX_VALUE) { "Invalid playlist timestamp" }
@@ -246,6 +254,7 @@ internal class DesktopLibrary(
     fun addTrack(id: String, track: String) = changeTracks(id) { it + track }
     fun removeTrack(id: String, track: String) = changeTracks(id) { it.filterNot { t -> t == track } }
     fun remove(id: String): List<DesktopPlaylist> = transaction { c ->
+        c.prepareStatement("UPDATE spotify_links SET deleted=1 WHERE local_id=?").use { it.setString(1,id);it.executeUpdate() }
         val plainId = id.removePrefix("VL")
         c.prepareStatement("DELETE FROM folder_entries WHERE playlist_id IN (?, ?)").use {
             it.setString(1, plainId)
@@ -254,7 +263,7 @@ internal class DesktopLibrary(
         }
         c.prepareStatement("DELETE FROM playlists WHERE id = ?").use { s -> s.setString(1, id); s.executeUpdate() }
         readPlaylists(c)
-    } .also { folderChanges.update { it + 1 } }
+    } .also { folderChanges.update { it + 1 }; mirrorChanges.update { it + 1 } }
 
     fun plays(): List<DesktopPlay> = transaction { c ->
         c.createStatement().use { s ->
@@ -338,6 +347,58 @@ internal class DesktopLibrary(
             }
         }
     }
+    private fun linkedLocal(c: Connection, id: String): Boolean = c.prepareStatement("SELECT 1 FROM spotify_links WHERE local_id=?").use { s ->
+        s.setString(1,id);s.executeQuery().use { it.next() }
+    }
+    private val spotifyTrackSerializer = ListSerializer(com.prism.music.data.spotify.SpotifyTrack.serializer())
+    private fun readLinks(c: Connection): List<SpotifyLinkedPlaylist> = c.createStatement().use { s ->
+        s.executeQuery("SELECT account,spotify_id,local_id,title,snapshot,accepted_snapshot,tracks,unresolved,checked_at,deleted FROM spotify_links ORDER BY checked_at").use { rows ->
+            buildList { while(rows.next()) add(SpotifyLinkedPlaylist(rows.getString(1),rows.getString(2),rows.getString(3),rows.getString(4),rows.getString(5),rows.getString(6),json.decodeFromString(spotifyTrackSerializer,rows.getString(7)),rows.getInt(8),rows.getLong(9),rows.getBoolean(10))) }
+        }
+    }
+    fun spotifyLinks(): List<SpotifyLinkedPlaylist> = transaction(::readLinks)
+
+    /** Publish a complete snapshot and its local playlist in a single transaction. A failed or unresolved
+     * refresh never destroys the previously published tracks. A local removal during a read wins. */
+    fun acceptSpotifyLink(account: String, spotifyId: String, title: String, snapshot: String,
+                          tracks: List<com.prism.music.data.spotify.SpotifyTrack>, matches: Map<String,String>,
+                          expected: SpotifyLinkedPlaylist?, explicit: Boolean): SpotifyLinkResult? = transaction { c ->
+        require(account.isNotBlank() && spotifyId.isNotBlank() && snapshot.isNotBlank())
+        val before=readLinks(c).firstOrNull { it.account==account && it.spotifyId==spotifyId }
+        if(before!=expected || (before?.deleted==true && !explicit)) return@transaction null
+        val id=before?.takeUnless { it.deleted }?.localId ?: "prism:${UUID.randomUUID()}"
+        val old=readPlaylist(c,id)
+        val time=now()
+        val ordered=orderedSpotifyMatches(tracks,matches)
+        val unresolved=tracks.count { matches[it.uri]?.let(DesktopCatalog::isOnline)!=true }
+        val accepted=if(ordered!=null) snapshot else before?.takeUnless { it.deleted }?.acceptedSnapshot
+        if(ordered!=null || old==null) {
+            val newTracks=ordered ?: emptyList()
+            if(old==null || old.title!=title || old.tracks!=newTracks) {
+                mergePlaylist(c,DesktopPlaylist(id,title.ifBlank { "Spotify playlist" },newTracks,old?.createdAt?:time,maxOf(time,(old?.updatedAt?:0L)+1)))
+            }
+        }
+        val result=SpotifyLinkedPlaylist(account,spotifyId,id,title,snapshot,accepted,tracks,unresolved,time)
+        c.prepareStatement("INSERT INTO spotify_links(account,spotify_id,local_id,title,snapshot,accepted_snapshot,tracks,unresolved,checked_at,deleted) VALUES(?,?,?,?,?,?,?,?,?,0) ON CONFLICT(account,spotify_id) DO UPDATE SET local_id=excluded.local_id,title=excluded.title,snapshot=excluded.snapshot,accepted_snapshot=excluded.accepted_snapshot,tracks=excluded.tracks,unresolved=excluded.unresolved,checked_at=excluded.checked_at,deleted=0").use { s ->
+            s.setString(1,account);s.setString(2,spotifyId);s.setString(3,id);s.setString(4,title);s.setString(5,snapshot);s.setString(6,accepted);s.setString(7,json.encodeToString(spotifyTrackSerializer,tracks));s.setInt(8,unresolved);s.setLong(9,time);s.executeUpdate()
+        }
+        SpotifyLinkResult(result,readPlaylists(c))
+    }.also { if(it!=null) mirrorChanges.update { n -> n+1 } }
+
+    fun trackAnalysis(key: String): DesktopTrackAnalysis? = transaction { c ->
+        c.prepareStatement("SELECT identity,value FROM track_analysis WHERE track=?").use { s ->
+            s.setString(1,key);s.executeQuery().use { row ->
+                if(row.next() && row.getString(1)==analysisIdentity(key)) json.decodeFromString<DesktopTrackAnalysis>(row.getString(2)) else null
+            }
+        }
+    }
+    fun saveTrackAnalysis(key: String, identity: String, value: DesktopTrackAnalysis) = transaction { c ->
+        require(identity==analysisIdentity(key)) { "Track changed during analysis" }
+        c.prepareStatement("INSERT INTO track_analysis(track,identity,value) VALUES(?,?,?) ON CONFLICT(track) DO UPDATE SET identity=excluded.identity,value=excluded.value").use { s ->
+            s.setString(1,key);s.setString(2,identity);s.setString(3,json.encodeToString(DesktopTrackAnalysis.serializer(),value));s.executeUpdate()
+        }
+    }.also { analysisChanges.update { it+1 } }
+
     fun saveSmart(id: String?, title: String, rules: SmartRules): List<DesktopPlaylist> = transaction { c ->
         require(title.isNotBlank())
         require(rules.limit?.let { it in 1..10000 } != false)
@@ -367,6 +428,24 @@ internal class DesktopLibrary(
     fun removeTag(key: String, tag: String) = transaction { c ->
         c.prepareStatement("DELETE FROM song_tags WHERE songId=? AND tag=? COLLATE NOCASE").use { s -> s.setString(1,key); s.setString(2,tag); s.executeUpdate() }
     }
+    fun renameTag(old: String, typed: String) = transaction { c ->
+        val name=cleanDesktopTag(typed)?:error("Empty tag")
+        val target=c.prepareStatement("SELECT tag FROM song_tags WHERE tag=? COLLATE NOCASE AND tag<>? COLLATE NOCASE LIMIT 1").use { s ->
+            s.setString(1,name);s.setString(2,old);s.executeQuery().use{if(it.next())it.getString(1)else name}
+        }
+        val entries=c.prepareStatement("SELECT songId,addedAt FROM song_tags WHERE tag=? COLLATE NOCASE").use { s ->
+            s.setString(1,old);s.executeQuery().use { rows -> buildList { while(rows.next())add(rows.getString(1) to rows.getLong(2)) } }
+        }
+        c.prepareStatement("DELETE FROM song_tags WHERE tag=? COLLATE NOCASE").use{it.setString(1,old);it.executeUpdate()}
+        c.prepareStatement("INSERT INTO song_tags(songId,tag,addedAt) VALUES(?,?,?) ON CONFLICT(songId,tag) DO UPDATE SET addedAt=min(song_tags.addedAt,excluded.addedAt)").use { s ->
+            entries.forEach{(key,time)->s.setString(1,key);s.setString(2,target);s.setLong(3,time);s.addBatch()};s.executeBatch()
+        }
+        readPlaylists(c).forEach { playlist ->
+            val rules=playlist.smart?:return@forEach
+            val next=rules.copy(rules=rules.rules.map { rule -> if(rule.field==com.prism.music.data.SmartField.TAG && rule.text?.equals(old,true)==true)rule.copy(text=target)else rule })
+            if(next!=rules)mergePlaylist(c,playlist.copy(smart=next,updatedAt=maxOf(now(),playlist.updatedAt+1)))
+        }
+    }
     fun mergeTags(tags: List<DesktopTag>) = transaction { c ->
         c.prepareStatement("INSERT OR IGNORE INTO song_tags(songId,tag,addedAt) VALUES(?,?,?)").use { s ->
             tags.forEach { t -> val name=cleanDesktopTag(t.tag) ?: return@forEach; if (!DesktopCatalog.isOnline(t.key)) return@forEach
@@ -387,7 +466,7 @@ internal class DesktopLibrary(
 
     /** Adapt the existing Android SmartQuery to a transaction-local desktop catalogue snapshot. */
     fun smartTracks(rules: SmartRules, candidates: List<DesktopSmartSong>): List<String> = transaction { c ->
-        require(desktopSupports(rules)) { "This playlist needs Android sound, genre or added-date data" }
+        require(desktopSupports(rules)) { "This playlist needs unavailable genre or added-date data" }
         c.createStatement().use { s ->
             s.execute("CREATE TEMP TABLE songs(id TEXT PRIMARY KEY,title TEXT,artistName TEXT,albumTitle TEXT,liked INTEGER,likedAt INTEGER,lastPlayed INTEGER)")
             s.execute("CREATE TEMP TABLE song_traits(songId TEXT PRIMARY KEY,bpm REAL,energy REAL,lufs REAL,camelot TEXT)")
@@ -400,6 +479,19 @@ internal class DesktopLibrary(
         c.prepareStatement("INSERT INTO smart_have VALUES(?,?,?,NULL)").use { s ->
             candidates.distinctBy { it.key }.filter { it.downloaded || it.local }.forEach { song -> s.setString(1,song.key);s.setBoolean(2,song.downloaded);s.setBoolean(3,song.local);s.addBatch() };s.executeBatch()
         }
+        val candidateKeys=candidates.map{it.key}.toHashSet()
+        c.createStatement().use { statement -> statement.executeQuery("SELECT track,identity,value FROM track_analysis").use { rows ->
+            c.prepareStatement("INSERT INTO song_traits VALUES(?,?,?,?,?)").use { insert ->
+                while(rows.next()){
+                    val key=rows.getString(1)
+                    if(key !in candidateKeys || rows.getString(2)!=analysisIdentity(key))continue
+                    val measured=json.decodeFromString<DesktopTrackAnalysis>(rows.getString(3))
+                    insert.setString(1,key);insert.setObject(2,measured.tempo?.takeIf{it.steady}?.bpm)
+                    insert.setObject(3,measured.energy);insert.setObject(4,measured.lufs);insert.setString(5,measured.key?.takeIf{it.sure}?.camelot);insert.addBatch()
+                }
+                insert.executeBatch()
+            }
+        }}
         val clock = now()
         val query = SmartQuery.songs(rules,clock)
         val result = c.prepareStatement(query.sql).use { s ->
@@ -408,5 +500,5 @@ internal class DesktopLibrary(
         }
         if(rules.sort == SmartSort.RANDOM) result.shuffled(kotlin.random.Random(clock/86_400_000L)).let { rules.limit?.let(it::take) ?: it } else result
     }
-    private companion object { const val SCHEMA_VERSION = 4 }
+    private companion object { const val SCHEMA_VERSION = 6 }
 }

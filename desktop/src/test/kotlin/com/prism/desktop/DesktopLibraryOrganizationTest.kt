@@ -41,18 +41,41 @@ class DesktopLibraryOrganizationTest {
         assertEquals(listOf(a),repo.addTrack(p.id,b).single().tracks)
         val saved=DesktopLibrary(db,{error("already migrated")}).playlists().single()
         assertEquals(rules,saved.smart);assertEquals(p.updatedAt,saved.updatedAt)
-        assertFails { repo.smartTracks(SmartRules(listOf(SmartRule(SmartField.BPM,min=120.0))),songs) }
+        assertTrue(repo.smartTracks(SmartRules(listOf(SmartRule(SmartField.BPM,min=120.0))),songs).isEmpty())
     }
     @Test fun schemaThreeUpgradePreservesData()=fixture { db ->
         val repo=DesktopLibrary(db,{"[]" to "[]"})
         val original=repo.create("Original",listOf("ytm:abcdefghijk")).single()
         repo.createFolder("Old folder")
         DriverManager.getConnection("jdbc:sqlite:${db.absolutePath}").use { c -> c.createStatement().use { s ->
-            s.execute("DROP TABLE song_tags");s.execute("ALTER TABLE playlists DROP COLUMN smart");s.execute("ALTER TABLE folders DROP COLUMN parent_id");s.execute("PRAGMA user_version=3")
+            s.execute("DROP TABLE track_analysis");s.execute("DROP TABLE spotify_links");s.execute("DROP TABLE song_tags");s.execute("ALTER TABLE playlists DROP COLUMN smart");s.execute("ALTER TABLE folders DROP COLUMN parent_id");s.execute("PRAGMA user_version=3")
         } }
         val migrated=DesktopLibrary(db,{error("not a legacy migration")})
         assertEquals(original,migrated.playlists().single());assertNull(migrated.folders().single().parentId)
         assertTrue(migrated.tags().isEmpty())
+    }
+    @Test fun schemaFourUpgradeAndMeasuredSoundRules()=fixture { db ->
+        val repo=DesktopLibrary(db,{"[]" to "[]"})
+        val a="ytm:abcdefghijk";val b="ytm:mnopqrstuvw"
+        val original=repo.create("Keep",listOf(a)).single()
+        repo.addTag(a,"Gym");repo.addTag(b,"Training")
+        val rules=SmartRules(listOf(SmartRule(SmartField.TAG,text="Gym")))
+        val saved=repo.saveSmart(null,"Smart",rules).single{it.smart!=null}
+        DriverManager.getConnection("jdbc:sqlite:${db.absolutePath}").use { c -> c.createStatement().use { s ->
+            s.execute("DROP TABLE track_analysis");s.execute("DROP TABLE spotify_links");s.execute("PRAGMA user_version=4")
+        } }
+        val migrated=DesktopLibrary(db,{error("not a legacy migration")})
+        assertEquals(original,migrated.playlists().single{it.id==original.id})
+        migrated.renameTag("Gym","Training")
+        assertEquals(setOf(a,b),migrated.tags().filter{it.tag=="Training"}.map{it.key}.toSet())
+        assertEquals("Training",migrated.playlists().single{it.id==saved.id}.smart!!.rules.single().text)
+        val tempo=com.prism.music.playback.Tempo(120.0,8.0,0,180000,0,179500)
+        val scan=DesktopTrackAnalysis(180000,tempo.encode(),null,-12f,-1f,0.5,null,"Artist")
+        migrated.saveTrackAnalysis(a,analysisIdentity(a),scan)
+        assertEquals(scan,migrated.trackAnalysis(a))
+        val songs=listOf(DesktopSmartSong(a,"A",null,null,false,false,false),DesktopSmartSong(b,"B",null,null,false,false,false))
+        assertEquals(listOf(a),migrated.smartTracks(SmartRules(listOf(SmartRule(SmartField.BPM,min=119.0,max=121.0))),songs))
+        assertEquals(listOf(a),migrated.smartTracks(SmartRules(listOf(SmartRule(SmartField.LOUDNESS,max=-10.0))),songs))
     }
     @Test fun portableBackupKeepsFolderRulesAndOnlineTagsOnly()=fixture { db ->
         val source=DesktopStore(File(db.parentFile,"source"));val target=DesktopStore(File(db.parentFile,"target"))

@@ -28,7 +28,7 @@ internal class TrackPcm(val key: String, val start: Double, val rate: Double, va
     val primedFrames get() = prefixEnd - prefixRead
     /** Decode a bounded prefix away from the realtime output producer. */
     fun prime(frames: Int, settings: DspSettings, active: () -> Boolean) {
-        prefix = FloatArray(frames.coerceIn(0, 10 * FfmpegDecoder.RATE + 8192) * 2)
+        prefix = FloatArray(frames.coerceIn(0, 12 * FfmpegDecoder.RATE + 8192) * 2)
         while (active() && prefixEnd < prefix.size / 2) {
             val n = readDecoded(prefix, prefixEnd, minOf(4096, prefix.size / 2 - prefixEnd), settings)
             if (n == 0) break

@@ -206,6 +206,7 @@ fun main() {
     var smartEditor by remember { mutableStateOf(false) }
     var editingSmart by remember { mutableStateOf<DesktopPlaylist?>(null) }
     val listeningRevision by desktopLibrary.listeningRevision.collectAsState()
+    val analysisRevision by desktopLibrary.analysisRevision.collectAsState()
     fun mutateTag(action: () -> Unit) {
         scope.launch {
             libraryMutationLock.lock()
@@ -306,6 +307,48 @@ fun main() {
     val spotify by produceState<DesktopSpotify?>(null,store,catalog) {
         value=withContext(Dispatchers.IO){runCatching{DesktopSpotify(com.prism.music.data.spotify.SpotifyStore(store.spotifyCredentialFile()),catalog,desktopLibrary)}.getOrNull()}
     }
+    val mirrorRevision by desktopLibrary.mirrorRevision.collectAsState()
+    var spotifyLinks by remember { mutableStateOf<List<SpotifyLinkedPlaylist>>(emptyList()) }
+    LaunchedEffect(mirrorRevision) {
+        libraryMutationLock.lock()
+        try { val result=withContext(Dispatchers.IO){desktopLibrary.playlists() to desktopLibrary.spotifyLinks()};playlists=result.first;spotifyLinks=result.second }
+        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){message="Could not refresh linked playlists"}
+        finally { libraryMutationLock.unlock() }
+    }
+    val linkedIds=spotifyLinks.filterNot{it.deleted}.map{it.localId}.toSet()
+    val service=spotify
+    if(service!=null){
+        val accountRevision by service.accountRevision.collectAsState()
+        LaunchedEffect(service,accountRevision){while(true){try{service.autoRefresh()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){};kotlinx.coroutines.delay(60_000)}}
+        LaunchedEffect(service,accountRevision,activePlaylist){try{activePlaylist?.let{service.autoRefresh(it)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}}
+    }
+    val musicAnalysis=remember(catalog,desktopLibrary){DesktopMusicAnalysis(catalog,desktopLibrary)}
+    var autoBlend by remember { mutableStateOf(store.flag("autoBlend",false)) }
+    var autoScanStatus by remember { mutableStateOf("") }
+    var renameTag by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(autoBlend){player.setAutoBlend(autoBlend)}
+    LaunchedEffect(state.queue,state.index,autoBlend){
+        val keys=state.queue.drop(state.index.coerceAtLeast(0)).take(13)
+        try {
+            player.mixAnalyses(musicAnalysis.cached(keys))
+            if(autoBlend){
+                for(key in keys.take(2).distinct()){
+                    try { musicAnalysis.measure(key){ };player.mixAnalyses(musicAnalysis.cached(keys)) }
+                    catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){autoScanStatus="One or more tracks could not be analyzed"}
+                }
+            }
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){autoScanStatus="Analysis cache unavailable"}
+    }
+    renameTag?.let { old ->
+        var typed by remember(old){mutableStateOf(old)}
+        AlertDialog(onDismissRequest={renameTag=null},title={Text("Rename tag")},text={OutlinedTextField(typed,{typed=it},singleLine=true,label={Text("Tag name")})},confirmButton={TextButton(enabled=cleanDesktopTag(typed)!=null,onClick={
+            val newName=cleanDesktopTag(typed)!!;renameTag=null
+            scope.launch { libraryMutationLock.lock();try {
+                val changed=withContext(Dispatchers.IO){desktopLibrary.renameTag(old,newName);desktopLibrary.tags() to desktopLibrary.playlists()};tags=changed.first;playlists=changed.second
+                if(activeTag?.equals(old,true)==true)activeTag=changed.first.firstOrNull{it.tag.equals(newName,true)}?.tag
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){message="Could not rename tag"}finally{libraryMutationLock.unlock()} }
+        }){Text("Rename / merge")}},dismissButton={TextButton(onClick={renameTag=null}){Text("Cancel")}})
+    }
     val settingsContent: @Composable () -> Unit = {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -343,13 +386,17 @@ fun main() {
                                 com.prism.music.data.prefs.CrossfadeCurve.entries.forEach { curve -> DropdownMenuItem(text={Text(curve.name.replace('_',' '))},onClick={crossfadeCurve=curve;store.set("crossfadeCurve",curve.name);open=false}) }
                             }}
                         }
+                        Row(verticalAlignment=Alignment.CenterVertically){Text("Automatic analyzed blend",Modifier.weight(1f));Switch(autoBlend,{autoBlend=it;store.set("autoBlend",it.toString())})}
+                        Text("Uses Prism's automatic blend placement for compatible, fully analyzed tracks. Tempo ramps and effect moves are not yet supported; other tracks use your normal crossfade.",style=MaterialTheme.typography.bodySmall)
+                        if(autoScanStatus.isNotBlank())Text(autoScanStatus,style=MaterialTheme.typography.bodySmall)
+                        DesktopMixControls(store,player,musicAnalysis,state)
                         Text("Manual gain: ${"%.1f".format(gainDb)} dB");Slider(gainDb,{gainDb=it},valueRange=-24f..20f,onValueChangeFinished={store.set("pcmGainDb",gainDb.toString())})
                         Text("Spatial audio: ${(spatialAmount*100).toInt()}%");Slider(spatialAmount,{spatialAmount=it},onValueChangeFinished={store.set("pcmSpatial",spatialAmount.toString())})
                         Text(eqProfile?.name?:"No headphone correction")
                         TextButton(onClick={val picker=JFileChooser();if(picker.showOpenDialog(owner)==JFileChooser.APPROVE_OPTION)scope.launch{try{val text=withContext(Dispatchers.IO){require(picker.selectedFile.length()<=65536);picker.selectedFile.readText()};if(com.prism.music.playback.EqProfile.parse("Imported correction",text)!=null){eqText=text;store.set("pcmEqProfile",text)}else message="Invalid EQ profile"}catch(e:Exception){message="EQ import failed"}}}){Text("Import ParametricEQ.txt")}
                         TextButton(onClick={eqText="";store.set("pcmEqProfile","")}){Text("Clear EQ profile")}
                         TextButton(onClick={val picker=JFileChooser().apply{selectedFile=File("prism-glass-portable.zip")};if(picker.showSaveDialog(owner)==JFileChooser.APPROVE_OPTION)scope.launch {try{withContext(Dispatchers.IO){backup.export(picker.selectedFile,favorites,history,rates,pitches)};message="Portable backup exported."}catch(e:Exception){message="Backup export failed (${e.javaClass.simpleName})"}}}){Text("Export portable Prism backup")}
-                        SpotifySettingsPanel(spotify, reduced) { imported ->
+                        SpotifySettingsPanel(spotify, reduced, onLinked={ result -> message=if(result.link.unresolved==0)"Spotify linked playlist updated" else "Spotify link awaiting matches" }) { imported ->
                             libraryMutationLock.lock()
                             try {
                                 playlists=withContext(Dispatchers.IO){desktopLibrary.merge(imported.playlists)};libraryLoaded=true
@@ -390,10 +437,11 @@ fun main() {
             val allTracks=remember(library,favorites,history,playlists,downloads,tags){(library+favorites+history+downloads+playlists.flatMap{it.tracks}+tags.map{it.key}).distinct()}
             val selectedPlaylist=playlists.firstOrNull { it.id==activePlaylist }
             val smart=selectedPlaylist?.smart?.takeIf { page==Page.Playlists }
+            val linked=spotifyLinks.firstOrNull { !it.deleted && it.localId==activePlaylist && page==Page.Playlists }
             val smartSupported=smart?.let(::desktopSupports)==true
-            var smartRows by remember(selectedPlaylist?.id,smart,allTracks,favorites,downloads,tags,listeningRevision) { mutableStateOf<List<String>?>(null) }
-            var smartError by remember(selectedPlaylist?.id,smart,allTracks,favorites,downloads,tags,listeningRevision) { mutableStateOf(false) }
-            LaunchedEffect(selectedPlaylist?.id,smart,allTracks,favorites,downloads,tags,listeningRevision) {
+            var smartRows by remember(selectedPlaylist?.id,smart,allTracks,favorites,downloads,tags,listeningRevision,analysisRevision) { mutableStateOf<List<String>?>(null) }
+            var smartError by remember(selectedPlaylist?.id,smart,allTracks,favorites,downloads,tags,listeningRevision,analysisRevision) { mutableStateOf(false) }
+            LaunchedEffect(selectedPlaylist?.id,smart,allTracks,favorites,downloads,tags,listeningRevision,analysisRevision) {
                 if(smart!=null && smartSupported) try {
                     smartRows=withContext(Dispatchers.IO) {
                         val keys=(allTracks+desktopLibrary.plays().map { if(DesktopCatalog.isVideoId(it.songId)) "ytm:${it.songId}" else it.songId }).distinct()
@@ -441,13 +489,14 @@ fun main() {
                         val bytes by produceState<Long?>(null,downloads){value=withContext(Dispatchers.IO){catalog.downloadBytes(downloads)}}
                         Text(bytes?.let { "${downloads.size} offline tracks · ${"%.1f".format(it/1048576.0)} MB" } ?: "Checking offline storage…",color=secondary)
                     }
+                    linked?.let { Text(if(it.unresolved==0) "Linked Spotify playlist · read-only" else "Spotify · ${it.unresolved} unresolved; last complete playlist retained",color=secondary,fontSize=12.sp) }
                     if(smart!=null) Text(when { !smartSupported -> "Some imported rules are not supported on Windows yet. Showing the last saved tracks.";smartError -> "Could not refresh smart playlist.";smartRows==null -> "Refreshing smart playlist…";else -> "Smart playlist · updates from your library" },color=secondary)
                     if(page==Page.Settings) { Box(Modifier.weight(1f).fillMaxWidth()){settingsContent()} }
                     else if(page==Page.Tags && activeTag==null) {
                         val groups=tags.groupBy { it.tag.lowercase() }.values.sortedBy { it.first().tag.lowercase() }
                         LazyColumn { itemsIndexed(groups) { _, group ->
                             Row(Modifier.fillMaxWidth().clickable { activeTag=group.first().tag;query="" }.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
-                                Text(group.first().tag,Modifier.weight(1f));Text("${group.size} tracks",color=secondary)
+                                Text(group.first().tag,Modifier.weight(1f));Text("${group.size} tracks",color=secondary);TextButton(onClick={renameTag=group.first().tag}){Text("Rename")}
                             }
                         } }
                     }
@@ -480,8 +529,8 @@ fun main() {
                                         DropdownMenuItem(text={Text("Play next")},onClick={rowMenu=false;player.addNext(path)})
                                         DropdownMenuItem(text={Text("Add to queue")},onClick={rowMenu=false;player.appendQueue(path)})
                                         if(page==Page.Downloads)DropdownMenuItem(text={Text("Remove download")},onClick={rowMenu=false;deleteDownload(path)})
-                                        playlists.filter { it.smart==null }.forEach { p->DropdownMenuItem(text={Text("Add to ${p.title}")},onClick={rowMenu=false;mutateLibrary { desktopLibrary.addTrack(p.id,path) }}) }
-                                        if(page==Page.Playlists && activePlaylist!=null && smart==null)DropdownMenuItem(text={Text("Remove from playlist")},onClick={rowMenu=false;activePlaylist?.let { id->mutateLibrary { desktopLibrary.removeTrack(id,path) } }})
+                                        playlists.filter { it.smart==null && it.id !in linkedIds }.forEach { p->DropdownMenuItem(text={Text("Add to ${p.title}")},onClick={rowMenu=false;mutateLibrary { desktopLibrary.addTrack(p.id,path) }}) }
+                                        if(page==Page.Playlists && activePlaylist!=null && smart==null && activePlaylist !in linkedIds)DropdownMenuItem(text={Text("Remove from playlist")},onClick={rowMenu=false;activePlaylist?.let { id->mutateLibrary { desktopLibrary.removeTrack(id,path) } }})
                                     }
                                 }
                             }
@@ -708,7 +757,8 @@ fun main() {
                         }
                         if(adjustmentsOpen) AlertDialog(onDismissRequest={adjustmentsOpen=false},title={Text("Track actions")},text={Column(Modifier.fillMaxWidth().heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
                             DesktopKaraokeControls(sing,state.path)
-                            if(state.path!=null){var speedDraft by remember(state.path,state.rate){mutableFloatStateOf(state.rate.toFloat())};var pitchDraft by remember(state.path,state.pitch){mutableFloatStateOf(state.pitch.toFloat())};Text("Playback speed ${"%.2f".format(speedDraft)}×",modifier=Modifier.padding(top=12.dp));Slider(value=speedDraft.coerceIn(.5f,2f),onValueChange={speedDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=.5f..2f);Text("Pitch ${pitchDraft.toInt()} semitones");Slider(value=pitchDraft,onValueChange={pitchDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=-12f..12f,steps=23);TextButton(onClick={saveAdjustment(1.0,0)}){Text("Reset speed and pitch")}; if(state.path?.let(DesktopCatalog::isOnline)==true){ val key=state.path!!; TextButton(enabled=!downloading,onClick={if(key in downloads){deleteDownload(key)}else scope.launch{downloading=true;try{catalog.download(key);downloads=catalog.downloaded();message="Audio saved offline"}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Download unavailable (${e.javaClass.simpleName})"}finally{downloading=false}}}){Text(if(downloading)"Downloading…" else if(key in downloads)"Remove download" else "Download")}}; if(playlists.any{it.smart==null}){var choose by remember{mutableStateOf(false)};Box{TextButton(onClick={choose=true}){Text("Add to playlist")};DropdownMenu(choose,{choose=false}){playlists.filter{it.smart==null}.forEach { p->DropdownMenuItem(text={Text(p.title)},onClick={state.path?.let{val key=it;mutateLibrary { desktopLibrary.addTrack(p.id,key) }};choose=false})}}}}}
+                            DesktopMixControls(store,player,musicAnalysis,state)
+                            if(state.path!=null){var speedDraft by remember(state.path,state.rate){mutableFloatStateOf(state.rate.toFloat())};var pitchDraft by remember(state.path,state.pitch){mutableFloatStateOf(state.pitch.toFloat())};Text("Playback speed ${"%.2f".format(speedDraft)}×",modifier=Modifier.padding(top=12.dp));Slider(value=speedDraft.coerceIn(.5f,2f),onValueChange={speedDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=.5f..2f);Text("Pitch ${pitchDraft.toInt()} semitones");Slider(value=pitchDraft,onValueChange={pitchDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=-12f..12f,steps=23);TextButton(onClick={saveAdjustment(1.0,0)}){Text("Reset speed and pitch")}; if(state.path?.let(DesktopCatalog::isOnline)==true){ val key=state.path!!; TextButton(enabled=!downloading,onClick={if(key in downloads){deleteDownload(key)}else scope.launch{downloading=true;try{catalog.download(key);downloads=catalog.downloaded();message="Audio saved offline"}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Download unavailable (${e.javaClass.simpleName})"}finally{downloading=false}}}){Text(if(downloading)"Downloading…" else if(key in downloads)"Remove download" else "Download")}}; if(playlists.any{it.smart==null && it.id !in linkedIds}){var choose by remember{mutableStateOf(false)};Box{TextButton(onClick={choose=true}){Text("Add to playlist")};DropdownMenu(choose,{choose=false}){playlists.filter{it.smart==null && it.id !in linkedIds}.forEach { p->DropdownMenuItem(text={Text(p.title)},onClick={state.path?.let{val key=it;mutateLibrary { desktopLibrary.addTrack(p.id,key) }};choose=false})}}}}}
                         }},confirmButton={TextButton(onClick={adjustmentsOpen=false}){Text("Done")}})
 
                     }

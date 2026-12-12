@@ -33,7 +33,8 @@ private fun sortLabel(sort: SmartSort) = sort.name.replace('_',' ').lowercase().
     val valid = title.isNotBlank() && (limit.isBlank() || count != null && count in 1..10000) && desktopSupports(rules.copy(limit=count)) && rules.rules.all {
         when(it.field) {
             SmartField.TAG, SmartField.ARTIST, SmartField.ALBUM -> !it.text.isNullOrBlank()
-            SmartField.PLAYS -> (it.min != null || it.max != null) && (it.min ?: 0.0) <= (it.max ?: Double.MAX_VALUE)
+            SmartField.KEY, SmartField.GOES_WITH -> SmartQuery.goesWith(it.text.orEmpty()).isNotEmpty()
+            SmartField.BPM, SmartField.ENERGY, SmartField.LOUDNESS, SmartField.PLAYS -> (it.min != null || it.max != null) && (it.min ?: -Double.MAX_VALUE) <= (it.max ?: Double.MAX_VALUE)
             SmartField.LAST_PLAYED -> it.min != null
             else -> true
         }
@@ -46,19 +47,25 @@ private fun sortLabel(sort: SmartSort) = sort.name.replace('_',' ').lowercase().
                 fun update(next:SmartRule){rules=rules.copy(rules=rules.rules.mapIndexed { i,r -> if(i==index) next else r })}
                 Row { Choice(rule.field,desktopSmartFields,::fieldLabel) { update(SmartRule(it)) };TextButton(onClick={rules=rules.copy(rules=rules.rules.filterIndexed { i,_->i!=index })}){Text("Remove")} }
                 Row { Checkbox(rule.not,{update(rule.copy(not=it))});Text("Invert rule") }
-                if(rule.field in listOf(SmartField.TAG,SmartField.ARTIST,SmartField.ALBUM)) OutlinedTextField(rule.text.orEmpty(),{update(rule.copy(text=it))},label={Text("Match text")},singleLine=true)
+                if(rule.field in listOf(SmartField.TAG,SmartField.ARTIST,SmartField.ALBUM,SmartField.KEY,SmartField.GOES_WITH)) OutlinedTextField(rule.text.orEmpty(),{update(rule.copy(text=it))},label={Text("Match text")},singleLine=true)
                 if(rule.field==SmartField.PLAYS || rule.field==SmartField.LAST_PLAYED) {
                     val minimum = rule.min?.toLong()?.toString().orEmpty()
                     val maximum = rule.max?.toLong()?.toString().orEmpty()
                     OutlinedTextField(minimum,{if(it.length<=6 && it.all(Char::isDigit)){update(rule.copy(min=it.toDoubleOrNull()))}},label={Text(if(rule.field==SmartField.LAST_PLAYED)"Days" else "Minimum plays (optional)")},singleLine=true)
                     if(rule.field==SmartField.PLAYS) OutlinedTextField(maximum,{if(it.length<=6 && it.all(Char::isDigit)){update(rule.copy(max=it.toDoubleOrNull()))}},label={Text("Maximum plays (optional)")},singleLine=true)
                 }
+                if(rule.field in listOf(SmartField.BPM,SmartField.ENERGY,SmartField.LOUDNESS)) {
+                    var minimum by remember { mutableStateOf(rule.min?.toString().orEmpty()) }
+                    var maximum by remember { mutableStateOf(rule.max?.toString().orEmpty()) }
+                    OutlinedTextField(minimum,{minimum=it;update(rule.copy(min=it.toDoubleOrNull()))},label={Text("Minimum ${fieldLabel(rule.field)}")},singleLine=true,isError=minimum.isNotBlank()&&minimum.toDoubleOrNull()==null)
+                    OutlinedTextField(maximum,{maximum=it;update(rule.copy(max=it.toDoubleOrNull()))},label={Text("Maximum ${fieldLabel(rule.field)}")},singleLine=true,isError=maximum.isNotBlank()&&maximum.toDoubleOrNull()==null)
+                }
                 HorizontalDivider()
             } }
             TextButton(enabled=rules.rules.size<12,onClick={rules=rules.copy(rules=rules.rules+SmartRule(SmartField.LIKED))}){Text("Add rule")}
             Row { Text("Sort"); Choice(rules.sort,desktopSmartSorts,::sortLabel){rules=rules.copy(sort=it)} }
             OutlinedTextField(limit,{if(it.length<=5 && it.all(Char::isDigit))limit=it},label={Text("Track limit (blank = all)")},singleLine=true)
-            Text("Sound analysis, genre and added-date rules require further desktop data integration.",style=MaterialTheme.typography.bodySmall)
+            Text("Sound rules use measured tracks only. Analyze tracks in Mix & DJ. Genre and added-date rules remain unavailable.",style=MaterialTheme.typography.bodySmall)
         }
     },confirmButton={TextButton(enabled=valid,onClick={save(title,rules.copy(limit=count))}){Text("Save")}},dismissButton={TextButton(onClick=dismiss){Text("Cancel")}})
 }

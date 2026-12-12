@@ -50,8 +50,35 @@ class ApiLibrary(private val api: SpotifyApi) : SpotifyLibrary {
         return out
     }
 
+    /** A mirror must not accept a truncated or changing playlist as a complete snapshot. */
+    suspend fun completePlaylistItems(id: String, maxPages: Int): List<SpotifyTrack> {
+        require(id.matches(Regex("[A-Za-z0-9]{1,100}")) && maxPages > 0)
+        val out = ArrayList<SpotifyTrack>()
+        var page = SpotifyParse.completePlaylistPage(api.get("/playlists/$id/items", mapOf("limit" to "50", "additional_types" to "track", "fields" to SpotifyApiFields.ITEM_FIELDS)))
+        val total = page.total
+        var read = 0
+        var pages = 0
+        val visited = HashSet<String>()
+        while (true) {
+            require(page.total == total) { "Spotify playlist changed while reading" }
+            read += page.items.size
+            require(read <= total && ++pages <= maxPages) { "Incomplete Spotify playlist" }
+            out += page.items.filterNotNull()
+            val next = page.next ?: break
+            require(page.items.isNotEmpty() && visited.add(next) && pages < maxPages) { "Incomplete Spotify playlist" }
+            page = SpotifyParse.completePlaylistPage(api.next(next))
+        }
+        require(read == total) { "Incomplete Spotify playlist" }
+        return out
+    }
+
+    suspend fun requirePlaylistSnapshot(id: String): Pair<String, String?> {
+        require(id.matches(Regex("[A-Za-z0-9]{1,100}")))
+        return SpotifyParse.playlistSnapshot(api.get("/playlists/$id", mapOf("fields" to "snapshot_id,name,description")))
+    }
+
     override suspend fun playlistSnapshot(id: String): Pair<String, String?>? =
-        runCatching { SpotifyParse.playlistSnapshot(api.get("/playlists/$id", mapOf("fields" to "snapshot_id,name,description"))) }.getOrNull()
+        runCatching { requirePlaylistSnapshot(id) }.getOrNull()
 
     override suspend fun savedTracks(max: Int): List<SavedTrack> {
         val out = ArrayList<SavedTrack>()

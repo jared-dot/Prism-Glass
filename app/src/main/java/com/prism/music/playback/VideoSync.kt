@@ -280,62 +280,9 @@ class VideoSync(
             val cap = max(VIDEO_SECONDS.toLong(), minOf(videoSec + 5, MAX_VIDEO_SECONDS.toLong()))
             return (extra + SONG_SECONDS + 20).coerceIn(VIDEO_SECONDS.toLong(), cap).toInt()
         }
-        private const val BANDS = 16
-        /** FFT window of [bandFeatures], in samples: a frame's energy is that of the window starting at it. */
-        const val WINDOW = 512
-
-        private fun fft(re: FloatArray, im: FloatArray) {
-            val n = re.size
-            var j = 0
-            for (i in 1 until n) {
-                var bit = n shr 1
-                while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
-                j = j xor bit
-                if (i < j) { var t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t }
-            }
-            var len = 2
-            while (len <= n) {
-                val ang = -2 * PI / len
-                val wr = cos(ang).toFloat(); val wi = sin(ang).toFloat()
-                var i = 0
-                while (i < n) {
-                    var cr = 1f; var ci = 0f
-                    for (k in 0 until len / 2) {
-                        val ar = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci
-                        val ai = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr
-                        re[i + k + len / 2] = re[i + k] - ar; im[i + k + len / 2] = im[i + k] - ai
-                        re[i + k] += ar; im[i + k] += ai
-                        val nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr
-                    }
-                    i += len
-                }
-                len = len shl 1
-            }
-        }
-
-        /** Log energy in 16 log-spaced bands (80 Hz – 5 kHz), every 10 ms. Indexed [band][frame]. */
-        fun bandFeatures(pcm: FloatArray, sr: Int, count: Int = pcm.size): Array<FloatArray> {
-            val hop = sr / 100
-            val frames = max(0, (count - WINDOW) / hop)
-            val edges = IntArray(BANDS + 1) { b ->
-                val f = 80.0 * (5000.0 / 80.0).pow(b.toDouble() / BANDS)
-                (f * WINDOW / sr).toInt().coerceIn(1, WINDOW / 2)
-            }
-            val hann = FloatArray(WINDOW) { (0.5 - 0.5 * cos(2 * PI * it / (WINDOW - 1))).toFloat() }
-            val outBands = Array(BANDS) { FloatArray(frames) }
-            val re = FloatArray(WINDOW); val im = FloatArray(WINDOW)
-            for (t in 0 until frames) {
-                val off = t * hop
-                for (i in 0 until WINDOW) { re[i] = pcm[off + i] * hann[i]; im[i] = 0f }
-                fft(re, im)
-                for (b in 0 until BANDS) {
-                    var e = 0f
-                    for (k in edges[b] until max(edges[b] + 1, edges[b + 1])) e += re[k] * re[k] + im[k] * im[k]
-                    outBands[b][t] = ln(e + 1e-6f)
-                }
-            }
-            return outBands
-        }
+        const val WINDOW = AudioAnalysis.WINDOW
+        fun bandFeatures(pcm: FloatArray, sr: Int, count: Int = pcm.size): Array<FloatArray> =
+            AudioAnalysis.bandFeatures(pcm, sr, count)
 
         /** Rises in each band's energy (onsets), pooled over [pool] frames. */
         private fun onsets(bands: Array<FloatArray>, pool: Int): Array<FloatArray> = Array(bands.size) { b ->

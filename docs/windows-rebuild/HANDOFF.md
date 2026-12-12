@@ -43,3 +43,8 @@ The main repair is finished on `6e5eb88c`. Do not reapply patch packages, reset 
 
 The next delivery is based on `ac2bdcd8f492b96e601cf931eeb05defe08cb2c4`. Apply the lightweight manifest-driven update on `windows-reconstruction` only. Do not apply old cumulative ZIPs or repeat the main-branch repair. See [NORMAL-CHAT-CONTINUATION.md](NORMAL-CHAT-CONTINUATION.md) for new APIs, tests, boundaries and next tasks. This delivery is source-integrated, not yet a new successful Gradle or device build.
 
+## Current handoff — Spotify links and original Mix/DJ analysis
+
+Owner baseline `c502ede630a55e0bb879e75e8402ec390dea180b` (library and cleanup update). GitHub still has this HEAD; Windows job succeeded, Android job failed at compile/test, with the reported KMP marker resolution error. New source is uncommitted in the owner update package. Use `Apply-Prism-Update.cmd` outside the checkout, which automatically targets `G:\GitHub Repos\Prism-Glass`. Do not apply earlier packages or push automatically.
+
+The next priority is compile/test the new source, then finish AutoMix transition scheduling: `DesktopPlayerConnection.runTrack`, `TrackPcm`, the existing desktop `TransitionFx`, and original Android `MixMoves.pick/scripts/gains`. Add frame-clocked FX and tempo-ramp release/cancellation on the native PCM path; test seeks, short decode, queue edits, device changes and repeat. Linked Spotify snapshots now have source implementation; verify live pagination, account change, rate limits, pending reviews and local removal, then add account-scoped liked-song and supported two-way reconciliation. See CODEX-FINAL-VERIFICATION.md for precise coverage and gaps. Continue the remaining original master requirements rather than restarting architecture.

@@ -3,6 +3,9 @@ package com.prism.music
 /** Desktop English localization boundary for the shared catalogue model and search filters. */
 object R {
     object string {
+        const val steady = "Steady"
+        const val build_up = "Build up"
+        const val wind_down = "Wind down"
         const val top_results = "Top results"
         const val songs = "Songs"
         const val videos = "Videos"

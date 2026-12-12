@@ -5,6 +5,8 @@ import com.prism.music.data.imports.*
 import com.prism.music.data.innertube.SearchFilter
 import com.prism.music.data.model.SongItem
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
@@ -16,7 +18,7 @@ import java.util.concurrent.TimeUnit
 import com.sun.net.httpserver.HttpServer
 
 /** Original Prism OAuth, API pacing, pagination and sure-match policy, with desktop platform boundaries. */
-internal class DesktopSpotify(private val store: SpotifyStore, private val catalog: DesktopCatalog, desktopLibrary: DesktopLibrary) {
+internal class DesktopSpotify(private val store: SpotifyStore, private val catalog: DesktopCatalog, private val desktopLibrary: DesktopLibrary) {
     private val recordings = SpotifyImportMatches(desktopLibrary)
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(15,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).callTimeout(45,TimeUnit.SECONDS).build()
@@ -26,6 +28,10 @@ internal class DesktopSpotify(private val store: SpotifyStore, private val catal
     val clientId get()=store.clientId
     val account get()=store.userName
     val connected get()=store.connected
+    private val accountChanges = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val accountRevision = accountChanges.asStateFlow()
+    private val lastAttempt = mutableMapOf<String,Long>()
+    private var retryAfter = 0L
     data class Imported(val playlists: List<DesktopPlaylist>, val favorites: List<String>, val history: List<String>, val top: List<String>, val matched: Int, val unmatched: Int)
     suspend fun connect(clientId:String):SpotifyProfile = gate.withLock {
         require(SpotifyOAuth.validClientId(clientId)) { "Invalid Spotify developer client ID" }
@@ -61,9 +67,53 @@ internal class DesktopSpotify(private val store: SpotifyStore, private val catal
                 try {api.exchange(clientId,response.code,redirect,verifier)}
                 catch(t:Throwable){store.clearTokens();throw t}
             }
-        } finally { server.stop(0) }
+        } finally { server.stop(0);accountChanges.update { it+1 } }
     }
-    suspend fun disconnect()=gate.withLock {withContext(Dispatchers.IO){store.clearTokens()}}
+    suspend fun disconnect()=gate.withLock {withContext(Dispatchers.IO){store.clearTokens();accountChanges.update { it+1 }}}
+
+    /** Manual review/relink and background refresh share the same serialized account boundary. */
+    suspend fun linkSelected(selected: SpotifyPlaylist, review:suspend(List<SpotifyReviewItem>)->Map<String,String>, progress:(String)->Unit):SpotifyLinkResult? = gate.withLock {
+        withContext(Dispatchers.IO) { refreshLink(selected.id, true, review, progress) }
+    }
+    private suspend fun refreshLink(id:String, explicit:Boolean, review:suspend(List<SpotifyReviewItem>)->Map<String,String>, progress:(String)->Unit):SpotifyLinkResult? {
+        check(store.connected)
+        val account=requireNotNull(store.userId)
+        val before=desktopLibrary.spotifyLinks().firstOrNull { it.account==account && it.spotifyId==id }
+        if(!explicit && (before==null || before.deleted)) return null
+        val snapshot=library.requirePlaylistSnapshot(id)
+        require(snapshot.first.isNotBlank())
+        val title=snapshot.second?.takeIf{it.isNotBlank()} ?: before?.title ?: "Spotify playlist"
+        val tracks=if(before!=null && !before.deleted && before.snapshot==snapshot.first) before.sourceTracks else {
+            progress("Reading Spotify playlist")
+            val items=library.completePlaylistItems(id,100)
+            require(library.requirePlaylistSnapshot(id).first==snapshot.first) { "Spotify playlist changed during refresh" }
+            items
+        }
+        val matcher=TrackMatcher { q -> catalog.music.search(q,SearchFilter.SONGS).items.filterIsInstance<SongItem>().map{it.song} }
+        val unique=tracks.distinctBy{it.uri}
+        val saved=desktopLibrary.spotifyMatches(account,unique.map{it.uri})
+        val toMatch=if(explicit) unique else unique.filter { t -> saved[t.uri]==null || saved[t.uri]?.let { it.status==MatchStatus.NONE && System.currentTimeMillis()-it.checkedAt>=7*86_400_000L }==true }.take(25)
+        val found=recordings.resolve(account,toMatch,{ t -> matcher.match(TrackToMatch(t.title,t.artist,t.album,t.durationMs,0,t.isrc)) },review,progress)
+        val all=saved.mapNotNull { (uri,record)->record.song?.takeIf{record.status.matched}?.let{uri to it} }.toMap()+found
+        val accepted=catalog.rememberSongs(all.values.distinctBy{it.id}).toSet()
+        val matches=all.mapValues { "ytm:${it.value.id}" }.filterValues{it in accepted}
+        currentCoroutineContext().ensureActive()
+        // The gate prevents account switching during network IO; the DB additionally checks deletion and revision.
+        return desktopLibrary.acceptSpotifyLink(account,id,title,snapshot.first,tracks,matches,before,explicit)
+    }
+
+    /** Never prompt from a background task. Limit to one link per tick and 25 fresh matches per link. */
+    suspend fun autoRefresh(localId:String?=null):SpotifyLinkResult? = gate.withLock { withContext(Dispatchers.IO) {
+        val account=store.userId ?: return@withContext null
+        if(!store.connected || System.currentTimeMillis()<retryAfter) return@withContext null
+        val now=System.currentTimeMillis()
+        val link=desktopLibrary.spotifyLinks().firstOrNull { it.account==account && !it.deleted && (localId==null || it.localId==localId) && now-maxOf(it.checkedAt,lastAttempt[it.localId]?:0L)>=15*60_000L } ?: return@withContext null
+        lastAttempt[link.localId]=now
+        try { refreshLink(link.spotifyId,false,{emptyMap()},{}) }
+        catch(e:CancellationException){throw e}
+        catch(e:SpotifyError.RateLimited){retryAfter=now+e.retryAfterMs;null}
+        catch(_:Exception){null}
+    }}
     suspend fun playlists():List<SpotifyPlaylist> = gate.withLock {withContext(Dispatchers.IO){library.playlists(100)}}
     suspend fun importSelected(selected: SpotifyPlaylist?, likes:Boolean, recent:Boolean, top:Boolean, review:suspend (List<SpotifyReviewItem>)->Map<String,String>, progress:(String)->Unit):Imported=gate.withLock {withContext(Dispatchers.IO){
         check(store.connected){"Connect Spotify first"}

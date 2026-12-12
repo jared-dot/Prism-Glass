@@ -239,3 +239,9 @@ Final acceptance requires all master-spec capabilities, device validation, signe
 
 Standalone rule and folder fixtures and actual SmartQuery SQL fixtures passed; full Compose, Room, serialization and JDBC integration require CI and runtime verification. All previous acceptance requirements remain in force.
 
+## Post-c502ede6 incremental status (source only)
+
+- Spotify linked playlists: PARTIALLY IMPLEMENTED — explicit linking, stable account-scoped identifiers, observed/accepted snapshots, complete page checks, original matching/manual review, periodic refresh, backoff, deletion tombstones, separate copies. Live provider behavior, remote removals, account-specific library visibility, liked-song synchronization, two-way writes, portable mirror metadata and complete scheduling remain open.
+- Mix/DJ: PARTIALLY IMPLEMENTED — original tempo/beat/edge, loudness, key, energy and shape analysis; cache; real bounded DJ queue ordering; automatic BLEND placement with same-rate overlap and conservative fallback. Pure fixture passed; real FFmpeg, PCM transition timing, tempo ramps, all transition effects, automatic DJ continuation and native playback verification remain open.
+- Smart library: source-integrated measured BPM/energy/loudness/key/goes-with filters, BPM/energy sorts, tag rename/merge. Genre and added-date still unavailable. JDBC regressions added but not run here.
+- Shared algorithms: six additional canonical allowlist paths; duplicate Tempo/MixMoves removed, FxScript definitions shared. Not a complete common repository/state/persistence migration. Other previous parity rows unchanged; no claim of completed reconstruction.

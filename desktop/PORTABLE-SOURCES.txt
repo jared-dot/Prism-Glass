@@ -50,3 +50,9 @@ data/lyrics/LyricsTranslator.kt
 data/lastfm/LastFm.kt
 data/ReplayBuckets.kt
 data/ListeningHabits.kt
+playback/Tempo.kt
+playback/AudioAnalysis.kt
+playback/MixLengths.kt
+playback/MixMoves.kt
+playback/FxScript.kt
+playback/DjSequencer.kt

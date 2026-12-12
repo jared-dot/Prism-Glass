@@ -41,6 +41,15 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
         if(seconds.isFinite()) crossfadeSeconds=seconds.coerceIn(0.0,10.0)
         crossfadeCurve=curve
     }
+    @Volatile private var autoBlend=false
+    @Volatile private var measuredTracks:Map<String,DesktopTrackAnalysis> = emptyMap()
+    fun setAutoBlend(enabled:Boolean){ autoBlend=enabled }
+    fun mixAnalyses(values:Map<String,DesktopTrackAnalysis>){measuredTracks=values.toMap()}
+    fun reorderDj(expected:List<String>,index:Int,ordered:List<String>):Boolean=synchronized(lock){
+        val s=mutable.value
+        if(s.queue!=expected || s.index!=index || ordered.take(index+1)!=expected.take(index+1) || ordered.groupingBy{it}.eachCount()!=expected.groupingBy{it}.eachCount())return@synchronized false
+        applyEdit(DesktopQueuePolicy.Edit(ordered,index));true
+    }
     private var repeat=false
     private var rates:Map<String,Double> = emptyMap()
     private var pitches:Map<String,Int> = emptyMap()
@@ -152,13 +161,13 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
         q.getOrNull(i)?.let{Candidate(i,it,speed(it),pitch(it),dsp,nextStems?.takeIf { pair -> pair.key == it })}
     }
     /** Cancellable, bounded predecoder. The FFmpeg handle is exclusively transferred, never used concurrently. */
-    private inner class NextTrack(val g:Long,val candidate:Candidate,val frames:Int) {
+    private inner class NextTrack(val g:Long,val candidate:Candidate,val frames:Int,val start:Double=0.0) {
         private var abandoned=false;private var prepared:TrackPcm?=null
         init { preloader.execute {
             var made:TrackPcm?=null
             try {
                 if(current(g)&&active()) {
-                    val c=candidate;val track=openTrack(c.key,0.0,c.rate,c.pitch,c.settings);made=track
+                    val c=candidate;val track=openTrack(c.key,start,c.rate,c.pitch,c.settings);made=track
                     track.prime(frames,c.settings){current(g)&&active()}
                     synchronized(this){if(!abandoned&&current(g)&&track.primedFrames>0){prepared=track;made=null}}
                 }
@@ -166,6 +175,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
             finally { runCatching{made?.close()} }
         } }
         @Synchronized private fun active()=!abandoned
+        @Synchronized fun readyFor(frames:Int)= (prepared?.primedFrames?:0)>=frames
         @Synchronized fun take():TrackPcm? {val result=prepared;prepared=null;abandoned=true;return result}
         fun cancel(){val track=take();runCatching{track?.close()}}
     }
@@ -226,29 +236,65 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                 try {
                     while(current(g)) {
                         val active=track ?: break
-                        val overlap=(crossfadeSeconds*FfmpegDecoder.RATE).toInt()
-                        val estimated=if(active.duration>active.start)((active.duration-active.start)*FfmpegDecoder.RATE/active.rate).toLong() else 0L
-                        val tail=PcmTail(if(estimated>overlap*2L)overlap else 0)
+                        val manualOverlap=(crossfadeSeconds*FfmpegDecoder.RATE).toInt()
+                        val fullEstimate=if(active.duration>active.start)((active.duration-active.start)*FfmpegDecoder.RATE/active.rate).toLong() else 0L
+                        var overlap=manualOverlap
+                        var estimated=fullEstimate
+                        var tail=PcmTail(if(estimated>overlap*2L)overlap else 0)
                         var decoded=decodedPrefix
+                        var plan:DesktopBlend?=null
+                        var plannedCandidate:Candidate?=null
+                        var attempt=true
+                        var lastPlanAnalyses:Map<String,DesktopTrackAnalysis>?=null
+                        var lastPlanCandidate:Candidate?=null
+                        var reserved:TrackPcm?=null
+                        var reservedCandidate:Candidate?=null
+                        fun abandonPlan(){
+                            next?.cancel();next=null;tail.drain(emit=::push);plan=null;plannedCandidate=null
+                            overlap=manualOverlap;estimated=fullEstimate;tail=PcmTail(if(estimated>overlap*2L)overlap else 0);attempt=false
+                        }
                         while(current(g)){
                             if(started&&!wantPlaying){tick();Thread.sleep(15);continue}
                             val candidate=nextCandidate(playingIndex)
+                            if(plan!=null && (!autoBlend || candidate!=plannedCandidate))abandonPlan()
                             if(next?.candidate!=candidate){next?.cancel();next=null}
+                            // Reconsider only when the analysis map or next entry changes, before any tail is retained.
+                            val scans=measuredTracks
+                            if(attempt && autoBlend && plan==null && tail.frames==0 && candidate!=null && active.rate==1.0 && active.pitch==0 && candidate.rate==1.0 && candidate.pitch==0 && (scans!==lastPlanAnalyses || candidate!=lastPlanCandidate)){
+                                lastPlanAnalyses=scans;lastPlanCandidate=candidate
+                                val a=scans[active.key];val b=scans[candidate.key]
+                                val chosen=if(a!=null&&b!=null)automaticBlend(a,b,active.start,active.duration)else null
+                                if(chosen!=null && chosen.startFrame>=decoded+2L*FfmpegDecoder.RATE){
+                                    next?.cancel();next=null;plan=chosen;plannedCandidate=candidate;overlap=chosen.frames;estimated=chosen.endFrame;tail=PcmTail(overlap)
+                                }
+                            }
                             if(next==null&&candidate!=null&&(estimated==0L||estimated-decoded<=20L*FfmpegDecoder.RATE))
-                                next=NextTrack(g,candidate,overlap+8192)
-                            val n=active.read(raw,raw.size/2,dsp);if(n==0)break
+                                next=NextTrack(g,candidate,overlap+8192,plan?.incomingStart?:0.0)
+                            val activePlan=plan
+                            if(activePlan!=null && decoded>=activePlan.endFrame){
+                                // Only cut the ending track after both complete overlaps are in hand and the queue boundary is reserved.
+                                val prepared=next?.takeIf{it.candidate==candidate && it.readyFor(overlap)}?.take()
+                                if(prepared!=null && candidate!=null && tail.frames==overlap){
+                                    val ok=synchronized(lock){if(current(g)&&autoBlend&&nextCandidate(playingIndex)==candidate){schedulingAhead=true;boundaryReserved=true;true}else false}
+                                    if(ok){reserved=prepared;reservedCandidate=candidate;break}
+                                }
+                                prepared?.close();abandonPlan();continue
+                            }
+                            val request=if(activePlan!=null)minOf(raw.size/2,(activePlan.endFrame-decoded).coerceAtLeast(0).toInt())else raw.size/2
+                            val n=active.read(raw,request,dsp)
+                            if(n==0){if(plan!=null)abandonPlan();break}
                             decoded+=n
                             if(estimated>0&&estimated-decoded<=tailCapacityWindow(overlap))tail.append(raw,n,::push)
                             else push(raw,0,n)
                             tick()
                         }
-                        if(!current(g))return
-                        val candidate=nextCandidate(playingIndex)
-                        val available=next?.takeIf{it.candidate==candidate}?.take()
+                        if(!current(g)){reserved?.close();return}
+                        val candidate=reservedCandidate?:nextCandidate(playingIndex)
+                        val available=reserved?:next?.takeIf{it.candidate==candidate}?.take()
                         next?.cancel();next=null
                         if(available==null||candidate==null){tail.drain(emit=::push);break}
                         // Reserve this queue boundary before emitting incoming frames, so an edit can invalidate it.
-                        val accepted=synchronized(lock){if(current(g)&&nextCandidate(playingIndex)==candidate){schedulingAhead=true;boundaryReserved=true;true}else false}
+                        val accepted=reserved!=null||synchronized(lock){if(current(g)&&nextCandidate(playingIndex)==candidate){schedulingAhead=true;boundaryReserved=true;true}else false}
                         if(!accepted){available.close();tail.drain(emit=::push);break}
                         try {
                             val n=minOf(tail.frames,available.primedFrames)
@@ -261,7 +307,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                             }
                             if(!current(g))return
                             val boundary=written
-                            upcoming.addLast(segment(available,candidate.index,boundary,n*available.rate/FfmpegDecoder.RATE))
+                            upcoming.addLast(segment(available,candidate.index,boundary,available.start+n*available.rate/FfmpegDecoder.RATE))
                             boundaryReserved=false
                             decodedPrefix=n.toLong()
                             active.close();track=available;playingIndex=candidate.index

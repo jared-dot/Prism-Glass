@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.dp
 import com.prism.music.data.spotify.*
 import kotlinx.coroutines.*
 
-@Composable internal fun SpotifySettingsPanel(service:DesktopSpotify?,reduced:Boolean,onImported:suspend(DesktopSpotify.Imported)->Unit) {
+@Composable internal fun SpotifySettingsPanel(service:DesktopSpotify?,reduced:Boolean,onLinked:(SpotifyLinkResult)->Unit,onImported:suspend(DesktopSpotify.Imported)->Unit) {
     Text("Spotify",style=MaterialTheme.typography.titleMedium)
     if(service==null){Text("Protected account storage unavailable. Existing credentials were not overwritten.");return}
     val scope=rememberCoroutineScope()
@@ -53,6 +53,12 @@ import kotlinx.coroutines.*
         Row(verticalAlignment=Alignment.CenterVertically){Checkbox(likes,{likes=it},enabled=!busy);Text("Import liked songs")}
         Row(verticalAlignment=Alignment.CenterVertically){Checkbox(recent,{recent=it},enabled=!busy);Text("Import recently played list")}
         Row(verticalAlignment=Alignment.CenterVertically){Checkbox(top,{top=it},enabled=!busy);Text("Import top tracks")}
+        TextButton(onClick={run{selected?.let { p ->
+            val result=service.linkSelected(p,::review){status=it}
+            if(result!=null){onLinked(result);status=if(result.link.unresolved==0)"Linked playlist updated" else "${result.link.unresolved} unresolved tracks; last complete playlist retained. Select Link again to review."}
+            else status="Playlist changed locally during refresh; try again."
+        }}},enabled=!busy&&selected!=null){Text("Link playlist / refresh & review")}
+        Text("Linked playlists refresh automatically while signed in. They are read-only locally; import a separate copy to edit.",style=MaterialTheme.typography.bodySmall)
         Button(onClick={run{val result=service.importSelected(selected,likes,recent,top,::review){status=it};onImported(result);status="Imported ${result.matched} matches; ${result.unmatched} unresolved."}},enabled=!busy&&(selected!=null||likes||recent||top)){Text("Import selected music")}
     }else Button(onClick={run{status="Complete sign-in in your browser";service.connect(client);status="Connected"}},enabled=!busy&&SpotifyOAuth.validClientId(client)){Text("Connect in browser")}
     if(busy)Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(Modifier.size(20.dp));TextButton(onClick={job?.cancel()}){Text("Cancel")}}

@@ -184,7 +184,7 @@ object MixMoves {
     fun lengthMs(move: Move, ending: Tempo?, next: Tempo?): Long {
         val beat = ending?.takeIf { it.steady }?.periodMs
         return when (move) {
-            Move.BLEND -> MixEngine.autoLengthMs(ending, next)
+            Move.BLEND -> MixLengths.autoLengthMs(ending, next)
             Move.BASS_SWAP, Move.FILTER_OUT -> if (beat == null) 8_000L else {
                 var beats = PHRASE_BEATS
                 while (beats * beat < 6_000) beats *= 2
