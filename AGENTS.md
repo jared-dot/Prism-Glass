@@ -1,0 +1,9 @@
+# Prism Glass reconstruction
+
+Read [the master specification](docs/windows-rebuild/MASTER-SPEC.md) and [the current handoff](docs/windows-rebuild/HANDOFF.md) before coding. Use the handoff's next unfinished task and verify its affected source, tests and call sites. Check the working tree, active branch, remotes and new commits first. Preserve concurrent work. Reuse completed audits and implementation.
+
+Develop on `windows-reconstruction` in `jared-dot/Prism-Glass`. Push reconstruction changes only to this fork. Never push or open a PR against `Yigder/Prism`. Keep draft PR #1 open. Merging into main or removing the reconstruction branch requires the owner's approval.
+
+Preserve Android phone and tablet behavior, the tablet Search morph and independent adjacent panes, the approved three-pane Windows design, existing identity, icon, signing, upgrade UUID, versions and user data. Prefer the existing Prism engine and real application entry points. Verify migrations against old data and test relevant platform callers.
+
+After each meaningful milestone update the relevant parity rows, architecture, progress, validation, blockers and HANDOFF. Record the implementation commit or identifiable verification baseline, executed tests, runtime gaps and exact next task. Commit and push coherent source and evidence. Run targeted regressions during development. Follow the existing signed Android and Windows packaging workflows for device-test revisions.

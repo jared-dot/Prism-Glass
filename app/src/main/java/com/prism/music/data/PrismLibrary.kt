@@ -65,10 +65,6 @@ data class SavedPlaylist(
     fun item() = PlaylistItem(id, title, subtitle, thumbnail)
 }
 
-/** A folder of playlists in Library (1.7.6): Prism's own, YouTube's and saved ones alike, by id. */
-@Serializable
-data class PlaylistFolder(val id: String, val name: String, val playlists: List<String> = emptyList(), val createdAt: Long)
-
 @Serializable
 private data class PrismLibraryFile(
     val lists: List<PrismList> = emptyList(),
@@ -114,10 +110,7 @@ class PrismLibrary(private val dir: File) {
 
     /** Puts the playlist in [folderId] (out of any other), or out of every folder when it's null. */
     fun moveToFolder(playlistId: String, folderId: String?) = change { lib ->
-        lib.copy(folders = lib.folders.map { f ->
-            val without = f.playlists.filterNot { samePlaylist(it, playlistId) }
-            if (f.id == folderId) f.copy(playlists = without + playlistId) else f.copy(playlists = without)
-        })
+        lib.copy(folders = PlaylistFolders.move(lib.folders, playlistId, folderId))
     }
 
     /** Newest change first. */
@@ -242,22 +235,11 @@ class PrismLibrary(private val dir: File) {
             for (p in theirs.playlists.take(MAX_BROUGHT)) if (p.id.length <= 120 && outPlaylists.none { samePlaylist(it.id, p.id) }) {
                 outPlaylists += p.copy(title = p.title.take(300), subtitle = p.subtitle.take(300), thumbnail = p.thumbnail?.takeIf { it.startsWith("https://") })
             }
-            // A playlist sits in one folder at most: one already in a folder here stays where it is.
-            val placed = mine.folders.flatMapTo(HashSet()) { it.playlists }
-            val outFolders = mine.folders.toMutableList()
-            for (f in theirs.folders.take(MAX_BROUGHT)) {
-                if (f.id.length > 80) continue
-                val i = outFolders.indexOfFirst { it.id == f.id }
-                val fresh = f.playlists.filter { p -> p.length <= 120 && placed.none { samePlaylist(it, p) } }
-                placed += fresh
-                if (i >= 0) outFolders[i] = outFolders[i].copy(playlists = outFolders[i].playlists + fresh)
-                else outFolders += f.copy(name = f.name.take(100), playlists = fresh)
-            }
             mine.copy(
                 lists = byId.values.sortedByDescending { it.updatedAt },
                 albums = outAlbums.sortedByDescending { it.savedAt },
                 playlists = outPlaylists.sortedByDescending { it.savedAt },
-                folders = outFolders,
+                folders = PlaylistFolders.merge(mine.folders, theirs.folders),
             )
         }
         return lists to albums
@@ -302,7 +284,7 @@ class PrismLibrary(private val dir: File) {
         fun isPrismList(id: String) = id.startsWith(PREFIX)
 
         /** A playlist's browse id ("VLPL…") and its plain id ("PL…") are the same playlist. */
-        fun samePlaylist(a: String, b: String) = a.removePrefix("VL") == b.removePrefix("VL")
+        fun samePlaylist(a: String, b: String) = PlaylistFolders.samePlaylist(a, b)
 
         /**
          * A YouTube Music mix (made for you, different each time): not something to keep (H7). YouTube Music's own

@@ -1,0 +1,40 @@
+# Prism Glass development handoff
+
+**Repository** [jared-dot/Prism-Glass](https://github.com/jared-dot/Prism-Glass), active branch `windows-reconstruction`, stable branch `main`, [draft PR #1](https://github.com/jared-dot/Prism-Glass/pull/1). Use the user's GitHub Desktop checkout when available. The original complete [master specification](MASTER-SPEC.md) and [approved design](APPROVED-WORKSPACE.webp) govern acceptance.
+
+**Verified source baseline** `4092e282` passed seven local desktop regression tests. Android compiled and passed eleven focused tests on `9154e932`; the subsequent Spotify change is desktop-only. Review [validation](VALIDATION.md) for hosted evidence per SHA.
+
+**Work in progress** is Spotify library synchronization. Desktop currently imports independent local playlist copies. Account-scoped recording matches, candidate review, Replay, folder management and portable folder backups are already implemented. The full reconstruction remains in progress.
+
+## Resume here
+
+1. Fetch the fork, inspect branch status and compare HEAD to the verified SHA above. Preserve any newer work. The shared module and source allowlist are already integrated. Work directly on this branch.
+2. Implement opt-in refresh of a selected Spotify playlist. Start with Android `app/src/main/java/com/prism/music/data/spotify/SpotifyPlaylists.kt` (`refreshOne`, `apply`, local deletion handling), and `SpotifyApiLibrary.kt` (`playlistSnapshot`, `playlistItems`). Desktop `DesktopSpotify.importSelected` currently assigns new UUIDs. Preserve explicit copy import and add a distinct linked-playlist action.
+3. Persist the source account, Spotify playlist ID, last accepted snapshot, ordered source tracks and stable Prism ID in `DesktopLibrary.kt`. Reuse `SpotifyImportMatches.resolve` for matching/review. Update the mirror and the local playlist transactionally. A failed read must preserve the last good playlist. A deleted local mirror must stay deleted. Wire refresh to opening a linked playlist and the account UI, and cover unchanged snapshots, reordering, unresolved tracks, account switching, deletion and interrupted refresh in JDBC tests.
+4. Continue the [parity ledger](FEATURE-PARITY.md) and [remaining integration work](CONTINUATION-BLOCKERS.md). Follow the master specification through actual device validation and signed distributions.
+
+## Local build and verification
+
+Use JDK 21, a full checkout, the checked-in Gradle wrapper and the installed Android SDK. Windows local verification used Microsoft OpenJDK 21 and Android SDK platform `android-37.0`. Set `JAVA_HOME` and `ANDROID_HOME` to the corresponding installations. Kotlin/Compose and Gradle dependency versions are pinned in the builds.
+
+```powershell
+.\gradlew.bat -p desktop compileKotlin
+.\gradlew.bat -p desktop test --tests '*DesktopLibraryDatabaseTest' --tests '*SpotifyImportMatchesTest' -x processResources
+.\gradlew.bat :app:testDebugUnitTest --tests '*ReplayBucketsTest' --tests '*ReplayStatsTest' --tests '*TabletSearchMorphTest'
+```
+
+The resource exclusion is only for the isolated tests above. For native verification use Visual Studio x64 C++ tools, Windows SDK with WinRT, CMake and a JDK with JNI headers. Run from the repository root.
+
+```powershell
+cmake -S desktop/native -B desktop/build/native -A x64
+cmake --build desktop/build/native --config Release --parallel
+ctest --test-dir desktop/build/native -C Release --output-on-failure
+cmake --install desktop/build/native --config Release --prefix "$PWD/desktop/build/generated/prismNative"
+.\gradlew.bat -p desktop test
+```
+
+Branch pushes trigger `.github/workflows/reconstruction-validation.yml`. For a device-test revision dispatch `build-apk.yml` (persistent release signing) and `build-windows.yml` on this branch, inspect results and deliver artifact links. Packaging and upgrade identity remain at 1.0.6/build 7. Never merge before owner approval.
+
+## Keep intact
+
+The main repair is finished on `6e5eb88c`. Do not reapply patch packages, reset history, repeat the revert or abandon accumulated commits. Never push or create a PR against Yigder/Prism. Preserve signing, app ID, icon, installer upgrade identity and existing user data. Keep Android phone behavior and the tablet's independent browsing pane and integrated Search morph. On Windows preserve the left navigation, independent center and contextual pane, and full-width transport. See [architecture](ARCHITECTURE.md) and [commit history](PROGRESS.md) for source boundaries.

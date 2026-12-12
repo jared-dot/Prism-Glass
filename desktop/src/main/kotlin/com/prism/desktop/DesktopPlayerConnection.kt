@@ -3,8 +3,10 @@ package com.prism.desktop
 import com.prism.desktop.audio.FfmpegDecoder
 import com.prism.desktop.audio.PcmOutput
 import com.prism.desktop.audio.TrackPcm
+import com.prism.desktop.audio.DesktopStemPair
 import com.prism.desktop.audio.PcmTail
-import com.prism.desktop.audio.mixEqualPower
+import com.prism.desktop.audio.mixCrossfade
+import com.prism.music.data.prefs.CrossfadeCurve
 import com.prism.desktop.audio.sourcePosition
 import com.prism.desktop.audio.DspSettings
 import com.prism.music.playback.EqProfile
@@ -19,7 +21,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
     data class State(val queue: List<String> = emptyList(), val index: Int = -1, val title:String="", val artist:String="",
         val art:ByteArray?=null,val position:Double=0.0,val duration:Double=0.0,val playing:Boolean=false,
         val ready:Boolean=false,val buffering:Boolean=false,val volume:Double=.8,val rate:Double=1.0,val pitch:Int=0,
-        val underruns:Long=0,val error:String?=null) { val path:String? get()=queue.getOrNull(index) }
+        val underruns:Long=0,val error:String?=null,val usingStems:Boolean=false) { val path:String? get()=queue.getOrNull(index) }
     private val mutable=MutableStateFlow(State());val state=mutable.asStateFlow()
     private val worker=Executors.newSingleThreadExecutor { Thread(it,"prism-pcm-worker").apply { isDaemon=true } }
     private val preloader=Executors.newSingleThreadExecutor { Thread(it,"prism-next-track").apply { isDaemon=true } }
@@ -34,10 +36,24 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
     @Volatile private var crossfadeSeconds=0.0
     // True when audio from a future queue entry has been committed to the native ring.
     @Volatile private var schedulingAhead=false
-    fun crossfade(seconds:Double) { if(seconds.isFinite()) crossfadeSeconds=seconds.coerceIn(0.0,10.0) }
+    @Volatile private var crossfadeCurve=CrossfadeCurve.EQUAL_POWER
+    fun crossfade(seconds:Double,curve:CrossfadeCurve=CrossfadeCurve.EQUAL_POWER) {
+        if(seconds.isFinite()) crossfadeSeconds=seconds.coerceIn(0.0,10.0)
+        crossfadeCurve=curve
+    }
     private var repeat=false
     private var rates:Map<String,Double> = emptyMap()
     private var pitches:Map<String,Int> = emptyMap()
+    private var lastDeviceRecoveryNanos: Long? = null
+    @Volatile private var outputDevice = ""
+    fun selectOutput(id: String) = synchronized(lock) {
+        if (outputDevice != id) {
+            outputDevice = id
+            val s = mutable.value
+            if (s.path != null) load(s.queue, s.index, s.position, wantPlaying)
+        }
+    }
+
     private fun current(g:Long)=!closed.get() && generation==g
     private inline fun update(g:Long, change:(State)->State){ synchronized(lock){if(current(g)) mutable.value=change(mutable.value)} }
     fun playQueue(paths:List<String>,index:Int)=synchronized(lock){load(paths.toList(),index,0.0,true)}
@@ -46,6 +62,9 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
         if(s.error!=null || (!s.ready&&!s.buffering)) load(s.queue,s.index,if(s.duration>0&&s.position>=s.duration-.1)0.0 else s.position,true)
         else { wantPlaying=!wantPlaying; if(!wantPlaying) output?.pause(true); mutable.value=s.copy(playing=wantPlaying&&s.ready) }
     }}
+    fun requestPlaying(play: Boolean) = synchronized(lock) {
+        if (wantPlaying != play || (play && mutable.value.error != null)) toggle()
+    }
     fun next()=synchronized(lock){advance(1)}
     fun previous()=synchronized(lock){val s=mutable.value;if(s.position>3)load(s.queue,s.index,0.0,wantPlaying)else advance(-1)}
     fun seek(seconds:Double)=synchronized(lock){val s=mutable.value;if(s.path!=null&&seconds.isFinite())load(s.queue,s.index,seconds.coerceIn(0.0,s.duration.takeIf{it>0}?:seconds.coerceAtLeast(0.0)),wantPlaying)}
@@ -62,6 +81,19 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
         val queue=s.queue.toMutableList().apply{add(s.index+1,path)}
         if(schedulingAhead) load(queue,s.index,s.position,wantPlaying) else mutable.value=s.copy(queue=queue)
     }}
+    // Queue boundary edits invalidate prefetched PCM when necessary. Index moves always rebase the
+    // consumed-frame clock's current segment; avoid a stale internal index even for duplicate tracks.
+    private fun applyEdit(edit:DesktopQueuePolicy.Edit) {
+        val old=mutable.value
+        if(edit.queue==old.queue&&edit.index==old.index)return
+        if(old.index<0){load(edit.queue,edit.index,0.0,true);return}
+        if(schedulingAhead||edit.index!=old.index)load(edit.queue,edit.index,old.position,wantPlaying)
+        else mutable.value=old.copy(queue=edit.queue,index=edit.index)
+    }
+    fun appendQueue(key:String)=synchronized(lock){if(key.isNotBlank())applyEdit(DesktopQueuePolicy.append(mutable.value.queue,mutable.value.index,key))}
+    fun moveQueue(from:Int,to:Int)=synchronized(lock){val s=mutable.value;applyEdit(DesktopQueuePolicy.move(s.queue,s.index,from,to))}
+    fun removeQueue(at:Int)=synchronized(lock){val s=mutable.value;applyEdit(DesktopQueuePolicy.removeUpcoming(s.queue,s.index,at))}
+    fun shuffleUpcoming()=synchronized(lock){val s=mutable.value;applyEdit(DesktopQueuePolicy.shuffleUpcoming(s.queue,s.index))}
     private fun speed(key:String)=rates[key]?.takeIf{it.isFinite()}?.coerceIn(.5,2.0)?:1.0
     private fun pitch(key:String)=(pitches[key]?:0).coerceIn(-12,12)
     private fun advance(delta:Int){val s=mutable.value;val i=s.index+delta
@@ -84,11 +116,40 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
         val url=catalog.song(key)?.thumbnail ?: return
         images.execute { if(current(g)) catalog.artwork(url)?.let { art -> update(g) { if(it.path==key) it.copy(art=art) else it } } }
     }
+    @Volatile private var stemPair:DesktopStemPair?=null
+    @Volatile private var nextStems: DesktopStemPair? = null
+    fun stageNextStems(currentKey: String, pair: DesktopStemPair): Boolean = synchronized(lock) {
+        val s = mutable.value
+        if (closed.get() || s.path != currentKey || nextCandidate(s.index)?.key != pair.key) return@synchronized false
+        nextStems = pair
+        true
+    }
+
+    fun clearNextStems() { nextStems = null }
+    @Volatile private var vocalLevel=0f
+    fun karaokeLevel(value:Float){if(value.isFinite())vocalLevel=value.coerceIn(0f,1f)}
+    fun enableKaraoke(pair:DesktopStemPair,level:Float):Boolean=synchronized(lock){
+        val s=mutable.value
+        if(closed.get()||s.path!=pair.key)return@synchronized false
+        karaokeLevel(level);stemPair=pair
+        nextStems = null
+        if (!s.usingStems) load(s.queue,s.index,s.position,wantPlaying)
+        true
+    }
+    fun disableKaraoke()=synchronized(lock){
+        nextStems = null
+        val pair=stemPair;stemPair=null;val s=mutable.value
+        if(pair!=null&&s.path==pair.key&&!closed.get())load(s.queue,s.index,s.position,wantPlaying)
+    }
+    private fun openTrack(key:String,start:Double,rate:Double,pitch:Int,settings:DspSettings):TrackPcm {
+        val stem=stemPair?.takeIf{it.key==key} ?: nextStems?.takeIf{it.key==key}
+        return TrackPcm(key,start,rate,pitch,if(stem==null)source(key)else null,settings,stem){vocalLevel}
+    }
     private fun source(key:String)=if(DesktopCatalog.isOnline(key))catalog.resolve(key) else File(key).also{require(it.isFile){"File missing"}}.absolutePath
-    private data class Candidate(val index:Int,val key:String,val rate:Double,val pitch:Int,val settings:DspSettings)
+    private data class Candidate(val index:Int,val key:String,val rate:Double,val pitch:Int,val settings:DspSettings,val preparedStems:DesktopStemPair?)
     private fun nextCandidate(index:Int):Candidate?=synchronized(lock){
         val q=mutable.value.queue;val i=if(index+1 in q.indices)index+1 else if(repeat&&q.isNotEmpty())0 else -1
-        q.getOrNull(i)?.let{Candidate(i,it,speed(it),pitch(it),dsp)}
+        q.getOrNull(i)?.let{Candidate(i,it,speed(it),pitch(it),dsp,nextStems?.takeIf { pair -> pair.key == it })}
     }
     /** Cancellable, bounded predecoder. The FFmpeg handle is exclusively transferred, never used concurrently. */
     private inner class NextTrack(val g:Long,val candidate:Candidate,val frames:Int) {
@@ -97,7 +158,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
             var made:TrackPcm?=null
             try {
                 if(current(g)&&active()) {
-                    val c=candidate;val track=TrackPcm(c.key,0.0,c.rate,c.pitch,source(c.key),c.settings);made=track
+                    val c=candidate;val track=openTrack(c.key,0.0,c.rate,c.pitch,c.settings);made=track
                     track.prime(frames,c.settings){current(g)&&active()}
                     synchronized(this){if(!abandoned&&current(g)&&track.primedFrames>0){prepared=track;made=null}}
                 }
@@ -108,27 +169,39 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
         @Synchronized fun take():TrackPcm? {val result=prepared;prepared=null;abandoned=true;return result}
         fun cancel(){val track=take();runCatching{track?.close()}}
     }
-    private data class ClockSegment(val boundary:Long,val index:Int,val key:String,val start:Double,val rate:Double,val pitch:Int,val duration:Double,val title:String,val artist:String)
+    private data class ClockSegment(val boundary:Long,val index:Int,val key:String,val start:Double,val rate:Double,val pitch:Int,val duration:Double,val title:String,val artist:String,val usingStems:Boolean)
     private fun segment(track:TrackPcm,index:Int,boundary:Long,start:Double):ClockSegment {
         val song=catalog.song(track.key)
         return ClockSegment(boundary,index,track.key,start,track.rate,track.pitch,track.duration.takeIf{it>0}?:song?.durationSec?.toDouble()?:0.0,
-            song?.title?:track.title?.takeIf(String::isNotBlank)?:catalog.title(track.key),song?.artistText?:track.artist.orEmpty())
+            song?.title?:track.title?.takeIf(String::isNotBlank)?:catalog.title(track.key),song?.artistText?:track.artist.orEmpty(),track.stems != null)
     }
     private fun runTrack(g:Long,index:Int,key:String,start:Double,rate:Double,pitch:Int){
         var track:TrackPcm?=null;var next:NextTrack?=null
         try {
-            track=TrackPcm(key,start,rate,pitch,source(key),dsp)
+            track=openTrack(key,start,rate,pitch,dsp)
             if(!current(g))return
-            PcmOutput().use { sink ->
+            PcmOutput(outputDevice).use { sink ->
                 synchronized(lock){if(!current(g))return;output=sink;sink.volume(mutable.value.volume)}
                 val raw=FloatArray(4096*2);val incoming=FloatArray(4096*2)
                 var written=0L;var started=false;var eof=false;var lastTick=0L
                 var playingSegment=segment(track!!,index,0,start)
                 val upcoming=java.util.ArrayDeque<ClockSegment>()
                 var boundaryReserved=false
-                update(g){it.copy(title=playingSegment.title,artist=playingSegment.artist,duration=playingSegment.duration)}
+                update(g){it.copy(title=playingSegment.title,artist=playingSegment.artist,duration=playingSegment.duration,usingStems=playingSegment.usingStems)}
                 fun tick(force:Boolean=false){
                     if(!current(g))return
+                    if (sink.stopped()) {
+                        synchronized(lock) {
+                            if (current(g)) {
+                                val now = System.nanoTime()
+                                check(lastDeviceRecoveryNanos?.let { now - it > 2_000_000_000L } != false) { "Audio output repeatedly disconnected" }
+                                lastDeviceRecoveryNanos = now
+                                val s = mutable.value
+                                load(s.queue, s.index, s.position, wantPlaying)
+                            }
+                        }
+                        return
+                    }
                     val ready=started||sink.queued()>=4800||eof
                     if(ready)started=true
                     synchronized(lock){if(!current(g))return;sink.pause(!wantPlaying||!started)}
@@ -137,7 +210,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                         playingSegment=upcoming.removeFirst();val seg=playingSegment
                         synchronized(lock){if(current(g)){
                             schedulingAhead=upcoming.isNotEmpty()||boundaryReserved
-                            mutable.value=mutable.value.copy(index=seg.index,title=seg.title,artist=seg.artist,art=null,duration=seg.duration,rate=seg.rate,pitch=seg.pitch,position=seg.start)
+                            mutable.value=mutable.value.copy(index=seg.index,title=seg.title,artist=seg.artist,art=null,duration=seg.duration,rate=seg.rate,pitch=seg.pitch,position=seg.start,usingStems=seg.usingStems)
                             requestArtwork(g,seg.key)
                         }}
                     }
@@ -181,9 +254,10 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                             val n=minOf(tail.frames,available.primedFrames)
                             tail.drain(tail.frames-n,::push)
                             var mixed=0
+                            val curve=crossfadeCurve
                             while(current(g)&&mixed<n){val block=minOf(raw.size/2,n-mixed)
                                 check(tail.read(raw,block)==block);check(available.read(incoming,block,dsp)==block)
-                                mixEqualPower(raw,incoming,block,mixed.toLong(),n.toLong());push(raw,0,block);mixed+=block
+                                mixCrossfade(raw,incoming,block,mixed.toLong(),n.toLong(),curve);push(raw,0,block);mixed+=block
                             }
                             if(!current(g))return
                             val boundary=written

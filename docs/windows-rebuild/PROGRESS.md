@@ -1,0 +1,15 @@
+# Reconstruction milestones
+
+| Fork commit | Implementation |
+|---|---|
+| `152e637e` | Original stable baseline for this reconstruction. |
+| `51cb0ac9` | Applied reconstruction source, shared playback policies, tablet refinements, desktop workspace, playlist/preferences databases, portable user lyrics and tray. |
+| `82d0d84d` | Connected lyrics translation and WASAPI output selection/recovery. |
+| `dc8775f2` | Connected queued Sing stem preparation and shared adjustment keys. |
+| `39912b2c`, `ecc9f3b8` | Bound native media transport to playback, connected Last.fm auth/listening events and selected C++20 for WinRT. |
+| `6e5eb88c` on main | Reverted the accidental package upload `8fe1123e`. Entire tree verified identical to `152e637e`. This was a stable-branch repair. |
+| `65c31fdd` | Recovered unfinished Work changes. Shared PlaylistFolders, desktop folder UI, SQLite migration, backup membership merging and two-profile ZIP tests. Android local builds now select the same API 37.0 as CI. |
+| `9154e932` | DesktopReplayView, DesktopLibrary.replay and DesktopPlayerConnection playback-state observations in Main connect listening intervals, calendar charts, ranked playback and streaks. Shared Android ListeningHabits and ReplayBuckets. Local paths excluded from portable listening history. |
+| `4092e282` | SpotifyImportMatches, DesktopSpotify, SpotifySettingsPanel and DesktopLibrary schema 3 persist recording candidates, manual confirmations and retry timing. Confirmed recordings enter the current import and are reused on later imports. |
+
+Use [HANDOFF](HANDOFF.md) for current work, [FEATURE-PARITY](FEATURE-PARITY.md) for remaining requirements and [VALIDATION](VALIDATION.md) for test evidence. Git history retains historical package-stage reports.
