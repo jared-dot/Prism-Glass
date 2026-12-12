@@ -1,6 +1,7 @@
 package com.prism.desktop
 
 import com.prism.music.data.PlaylistFolder
+import com.prism.music.data.ReplayBuckets
 
 import java.io.File
 import java.nio.file.Files
@@ -96,9 +97,15 @@ class DesktopLibraryDatabaseTest {
             val list = original.create("Weekend", emptyList()).single()
             original.createFolder("Saved")
             original.moveToFolder(list.id, original.folders().single().id)
+            original.recordListening(File(db.parentFile, "private-track.mp3").absolutePath, 100, 300)
+            assertEquals(300L, original.plays().single().playedMs)
             val archive = File(db.parentFile, "portable.zip")
             DesktopBackup(source, DesktopCatalog(source), original)
                 .export(archive, emptySet(), emptyList(), emptyMap(), emptyMap())
+            java.util.zip.ZipFile(archive).use { zip ->
+                val history = zip.getInputStream(zip.getEntry("bring/history.json")).bufferedReader().use { it.readText() }
+                assertTrue("private-track" !in history)
+            }
             val restored = DesktopLibrary(target)
             val backup = DesktopBackup(target, DesktopCatalog(target), restored)
             repeat(2) { backup.importBackup(archive) }
@@ -107,5 +114,28 @@ class DesktopLibraryDatabaseTest {
             source.close()
             target.close()
         }
+    }
+
+    @Test fun replayUsesCalendarBoundariesAndIgnoresRepeatedHistoryImports() = fixture { db ->
+        val library = DesktopLibrary(db, { "[]" to "[]" })
+        val zone = java.time.ZoneId.of("America/Toronto")
+        val now = java.time.Instant.parse("2026-11-02T18:00:00Z").toEpochMilli()
+        val days = ReplayBuckets.lastDays(2, now, zone)
+        assertEquals(25L * 3_600_000L, days.first().end - days.first().start)
+        val first = "abcdefghijk"
+        val second = "mnopqrstuvw"
+        val events = listOf(
+            DesktopPlay(first, days.first().start - 1, 20),
+            DesktopPlay(first, days.first().start, 30),
+            DesktopPlay(second, days.last().start - 1, 40),
+            DesktopPlay(first, days.last().start, 50),
+            DesktopPlay(second, days.last().end, 60)
+        )
+        repeat(2) { library.mergePlays(events) }
+        val report = library.replay(days, zone)
+        assertEquals(listOf(70L, 50L), report.durations)
+        assertEquals(listOf(first to 80L, second to 40L), report.songs)
+        assertEquals(2, report.habits.longestStreak)
+        assertEquals(70L, report.habits.biggestDayMs)
     }
 }

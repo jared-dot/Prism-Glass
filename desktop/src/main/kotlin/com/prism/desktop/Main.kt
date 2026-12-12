@@ -80,7 +80,7 @@ private val mediaExtensions=setOf("mp3","wav","aif","aiff","m4a","mp4","aac","fl
 private val appearanceKeys=setOf("theme_mode","glass_kind","glass_blur","glass_frost","glass_wash","glass_highlights","glass_shadow","reduce_motion")
 private val accent=Color(0xFFFA4166)
 private data class DesktopAppearance(val dark:Boolean,val clear:Boolean,val blur:Float,val tint:Float,val wash:Float,val highlight:Float,val shadow:Float,val reduced:Boolean)
-private enum class Page(val label:String,val glyph:String) { Home("Home","⌂"), Search("Search","⌕"), Podcasts("Podcasts","◉"), Library("Local music","♫"), Songs("Songs","♫"), Artists("Artists","♙"), Albums("Albums","▣"), Recent("Recently added","＋"), Playlists("Playlists","≡"), Downloads("Downloads","↓"), Favorites("Favorites","♡"), History("Recently played","↺"), Settings("Settings","⚙"); val catalogRoot get()=when(this){ Home->CatalogRoot.HOME;Search->CatalogRoot.SEARCH;Podcasts->CatalogRoot.PODCASTS;else->null } }
+private enum class Page(val label:String,val glyph:String) { Home("Home","⌂"), Search("Search","⌕"), Podcasts("Podcasts","◉"), Library("Local music","♫"), Songs("Songs","♫"), Artists("Artists","♙"), Albums("Albums","▣"), Recent("Recently added","＋"), Playlists("Playlists","≡"), Downloads("Downloads","↓"), Favorites("Favorites","♡"), History("Recently played","↺"), Replay("Replay","◷"), Settings("Settings","⚙"); val catalogRoot get()=when(this){ Home->CatalogRoot.HOME;Search->CatalogRoot.SEARCH;Podcasts->CatalogRoot.PODCASTS;else->null } }
 
 fun main() {
     val store=DesktopStore(); val catalog=DesktopCatalog(store); val playback=DesktopPlayerConnection(catalog)
@@ -245,13 +245,13 @@ fun main() {
     // Capture actual audible playback intervals rather than counting loads as listened time.
     LaunchedEffect(state.path,state.playing) {
         val key=state.path
-        if(key!=null && state.playing && DesktopCatalog.isOnline(key)) {
+        if(key!=null && state.playing) {
             val startedAt=System.currentTimeMillis(); val startedNano=System.nanoTime()
             try { kotlinx.coroutines.awaitCancellation() } finally {
                 val elapsed=(System.nanoTime()-startedNano)/1_000_000
                 if(elapsed>0) {
                     val saved = withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO) {
-                        runCatching { desktopLibrary.mergePlays(listOf(DesktopPlay(key.removePrefix("ytm:"),startedAt,elapsed))) }
+                        runCatching { desktopLibrary.recordListening(key, startedAt, elapsed) }
                     }
                     if(saved.isFailure) message="Listening history could not be saved; existing library data was retained."
                 }
@@ -364,7 +364,7 @@ fun main() {
                         if(page.catalogRoot==null) Text(page.label,fontSize=32.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
                         var libraryMenu by remember { mutableStateOf(false) }
                         Box { TextButton(onClick={libraryMenu=true}){Text("More")}; DropdownMenu(libraryMenu,{libraryMenu=false}) {
-                            listOf(Page.Library,Page.Playlists,Page.Favorites,Page.History,Page.Downloads).forEach { dest ->
+                            listOf(Page.Library,Page.Playlists,Page.Favorites,Page.History,Page.Replay,Page.Downloads).forEach { dest ->
                                 DropdownMenuItem(text={Text(dest.label)},onClick={libraryMenu=false;onPage(dest);query=""})
                             }
                         } }
@@ -372,12 +372,13 @@ fun main() {
                         if((page==Page.Artists || page==Page.Albums)&&activeGroup!=null){TextButton(onClick={activeGroup=null;query=""}){Text("‹ All")}}
                         if(page==Page.Library){TextButton(onClick={pick(false)},enabled=!selectingFiles){Text("Add files")};TextButton(onClick={pick(true)},enabled=!selectingFiles){Text("Add folder")}}
                     }
-                    if(page!=Page.Settings && page.catalogRoot==null && (page!=Page.Playlists || activePlaylist!=null) && (page !in listOf(Page.Artists,Page.Albums) || activeGroup!=null)) {
+                    if(page!=Page.Settings && page!=Page.Replay && page.catalogRoot==null && (page!=Page.Playlists || activePlaylist!=null) && (page !in listOf(Page.Artists,Page.Albums) || activeGroup!=null)) {
                         OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth().padding(vertical=8.dp),placeholder={Text("Search local music")},singleLine=true,shape=RoundedCornerShape(20.dp))
                         Row(verticalAlignment=Alignment.CenterVertically){ Text("${rows.size} tracks",color=secondary,modifier=Modifier.weight(1f)); TextButton(onClick={player.playQueue(rows,0)},enabled=rows.isNotEmpty()){Text("Play all")};TextButton(onClick={player.playQueue(rows.shuffled(),0)},enabled=rows.isNotEmpty()){Text("Shuffle")}}
                     }
                     (storageError ?: message)?.let { Text(it,color=secondary,modifier=Modifier.padding(vertical=5.dp)) }
                     if(page==Page.Settings) { Box(Modifier.weight(1f).fillMaxWidth()){settingsContent()} }
+                    else if(page==Page.Replay) DesktopReplayView(desktopLibrary, store, catalog) { keys, index -> player.playQueue(keys, index) }
                     else if(page in listOf(Page.Artists,Page.Albums)&&activeGroup==null){
                         if(groupTracks.isEmpty()) Text("No saved tracks yet",color=secondary,modifier=Modifier.padding(12.dp))
                         else LazyColumn { itemsIndexed(groupTracks.entries.toList(),key={_,item->item.key}){i,item->
@@ -438,7 +439,7 @@ fun main() {
                         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                             destination(Page.Home);destination(Page.Library,"Library");destination(Page.Podcasts)
                             if(labels)Text("LIBRARY",color=secondary,fontSize=10.sp,modifier=Modifier.padding(top=12.dp,start=8.dp,bottom=4.dp))
-                            destination(Page.History);destination(Page.Recent);destination(Page.Songs,"Songs");destination(Page.Artists);destination(Page.Albums);destination(Page.Downloads);destination(Page.Favorites)
+                            destination(Page.History);destination(Page.Replay);destination(Page.Recent);destination(Page.Songs,"Songs");destination(Page.Artists);destination(Page.Albums);destination(Page.Downloads);destination(Page.Favorites)
                             if(labels)Row(Modifier.fillMaxWidth().padding(top=12.dp,start=8.dp),verticalAlignment=Alignment.CenterVertically){Text("PLAYLISTS",Modifier.weight(1f),color=secondary,fontSize=10.sp);DesktopControl("+","Create playlist",{activePlaylist=null;onPage(Page.Playlists);query=""},size=32)}
                             destination(Page.Playlists,"Playlists",page==Page.Playlists&&activePlaylist==null){activePlaylist=null;onPage(Page.Playlists);query=""}
                             if(labels) playlists.forEach { playlist ->

@@ -47,3 +47,5 @@ data/spotify/SpotifyApiLibrary.kt
 data/lyrics/Lyrics.kt
 data/lyrics/LyricsTranslator.kt
 data/lastfm/LastFm.kt
+data/ReplayBuckets.kt
+data/ListeningHabits.kt

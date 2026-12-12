@@ -5,6 +5,12 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import com.prism.music.data.PlaylistFolder
 import com.prism.music.data.PlaylistFolders
+import com.prism.music.data.ReplayBuckets
+import com.prism.music.data.listeningHabits
+import java.time.ZoneId
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
@@ -32,6 +38,8 @@ internal class DesktopLibrary(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val playlistSerializer = ListSerializer(DesktopPlaylist.serializer())
     private val playSerializer = ListSerializer(DesktopPlay.serializer())
+    private val playChanges = MutableStateFlow(0L)
+    val listeningRevision = playChanges.asStateFlow()
 
     @Synchronized
     private fun <T> transaction(block: (Connection) -> T): T {
@@ -240,8 +248,44 @@ internal class DesktopLibrary(
             s.executeBatch()
         }
     }
-    fun mergePlays(values: List<DesktopPlay>) = transaction { c ->
-        insertPlays(c, values.filter { DesktopCatalog.isVideoId(it.songId) && it.timestamp > 0 && it.playedMs in 1..86_400_000L })
+    fun recordListening(key: String, startedAt: Long, elapsed: Long) {
+        if (startedAt <= 0 || elapsed !in 1..86_400_000L) return
+        val id = when {
+            DesktopCatalog.isOnline(key) -> key.removePrefix("ytm:")
+            File(key).isAbsolute -> key
+            else -> return
+        }
+        transaction { c -> insertPlays(c, listOf(DesktopPlay(id, startedAt, elapsed))) }
+        playChanges.update { it + 1 }
+    }
+
+    fun mergePlays(values: List<DesktopPlay>) {
+        val valid = values.filter { DesktopCatalog.isVideoId(it.songId) && it.timestamp > 0 && it.playedMs in 1..86_400_000L }
+        if (valid.isEmpty()) return
+        transaction { c -> insertPlays(c, valid) }
+        playChanges.update { it + 1 }
+    }
+
+    fun replay(buckets: List<ReplayBuckets.Bucket>, zone: ZoneId): ReplayListening = transaction { c ->
+        val times = mutableListOf<Long>()
+        val durations = mutableListOf<Long>()
+        val totals = mutableMapOf<String, Long>()
+        c.prepareStatement("SELECT song_id, played_at, played_ms FROM listening_events WHERE played_at >= ? AND played_at < ? ORDER BY played_at").use { s ->
+            s.setLong(1, buckets.first().start)
+            s.setLong(2, buckets.last().end)
+            s.executeQuery().use { rows ->
+                while (rows.next()) {
+                    val song = rows.getString(1)
+                    val duration = rows.getLong(3)
+                    times += rows.getLong(2)
+                    durations += duration
+                    totals[song] = totals.getOrDefault(song, 0L) + duration
+                }
+            }
+        }
+        ReplayListening(ReplayBuckets.sum(buckets, times.toLongArray(), durations.toLongArray()),
+            totals.toList().sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first }),
+            listeningHabits(times.indices, zone, times::get, durations::get))
     }
     private companion object { const val SCHEMA_VERSION = 2 }
 }

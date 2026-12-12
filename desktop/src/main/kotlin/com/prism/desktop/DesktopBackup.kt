@@ -100,7 +100,7 @@ internal class DesktopBackup(private val store:DesktopStore, private val catalog
     }
     fun export(file:File,favorites:Set<String>,history:List<String>,rates:Map<String,Double>,pitches:Map<String,Int>) {
         val (playlists, folders) = library.playlistBackup()
-        val plays=library.plays();val keys=(favorites+history+playlists.flatMap { it.tracks }+plays.map { "ytm:${it.songId}" }).filter(DesktopCatalog::isOnline).distinct()
+        val plays=library.plays().filter { DesktopCatalog.isVideoId(it.songId) };val keys=(favorites+history+playlists.flatMap { it.tracks }+plays.map { "ytm:${it.songId}" }).filter(DesktopCatalog::isOnline).distinct()
         val last=plays.groupBy { it.songId }.mapValues { it.value.maxOf { p->p.timestamp } }
         val songs=keys.mapNotNull(catalog::song).distinctBy { it.id }
         val portableSongs=buildJsonArray { songs.forEach { s->add(buildJsonObject {
