@@ -28,3 +28,8 @@ Source implemented: account-scoped Spotify linked playlist snapshot publication 
 ## Advanced media increment from verified b925c573
 
 Integrated original equal-rate AutoMix moves/effects, frame-clocked desktop FX, opt-in DJ continuation, progressive paired PCM karaoke, local video view and guarded Spotify Liked Songs mirror. No version/schema/dependency changes, no remote commits. Standalone 960,000-sample fixture passed; Kotlin PSI syntax check passed. Full Gradle blocked before compilation by distribution DNS. See VALIDATION and CODEX-FINAL-VERIFICATION. Baseline CI attempt 2 passed both platform regression jobs. New increment remains source-only.
+
+## Priority increment after efa39eb3
+
+Added actual official Google OAuth account library, online public Canvas rendering, canonical encrypted Connect protocol with protected pairing keys, opt-in local favorites/history exchange, and acknowledged PC-initiated transfers/remote Android control. 68 canonical desktop paths. Baseline CI passed; new code syntax and portable fixtures checked; full compilation/native verification not yet performed. No schema/version/signing/renderer changes. See updated handoff and verification ledgers.
+

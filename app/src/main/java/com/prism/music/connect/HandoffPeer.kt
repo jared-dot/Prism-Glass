@@ -37,6 +37,14 @@ interface HandoffLocal {
     fun takeOver(s: HandoffSnapshot, from: String): String?
     /** The other device has it now: fade out and pause. */
     fun stepAside()
+    /** Prepare a paused queue; must not make sound before commit. Implementations reject busy destinations. */
+    fun prepareTransfer(s: HandoffSnapshot, from: String): String? = "Safe transfer unsupported"
+    fun commitTransfer(s: HandoffSnapshot, positionMs: Long, from: String): String? = "Safe transfer unsupported"
+    fun cancelTransfer(s: HandoffSnapshot) = Unit
+    /** Confirm this is still the outgoing session, then synchronously pause it. */
+    fun pauseTransfer(s: HandoffSnapshot): Long? = null
+    /** Explicitly enabled local library merge. Null denies the request. No credentials or file paths. */
+    fun exchangeLibrary(batch: PeerLibraryBatch): PeerLibraryBatch? = null
     /** A remote's button; null when done, else why not. */
     fun remote(key: RemoteKey, value: Long): String? = tr(R.string.both_devices_need_the_latest_prism)
     /** What's playing here, for a remote. */
@@ -71,6 +79,18 @@ interface HandoffLocal {
     fun follow(link: HLink, first: FollowState, from: String) = Unit
 }
 
+/** Platform boundary for X25519. Android retains its original compatibility implementation. */
+interface LinkAgreement {
+    fun newPrivateKey():ByteArray
+    fun publicKey(privateKey:ByteArray):ByteArray
+    fun shared(privateKey:ByteArray,publicKey:ByteArray):ByteArray?
+}
+private object LegacyAgreement:LinkAgreement {
+    override fun newPrivateKey()=X25519.newPrivateKey()
+    override fun publicKey(privateKey:ByteArray)=X25519.publicKey(privateKey)
+    override fun shared(privateKey:ByteArray,publicKey:ByteArray)=X25519.shared(privateKey,publicKey)
+}
+
 /** The device at the other end, as it proved itself (a pairing's result). */
 data class LinkPeer(val device: String, val name: String, val tv: Boolean)
 
@@ -83,12 +103,16 @@ sealed interface HandoffResult {
     data object Cancelled : HandoffResult
     /** What the other side is playing (for [HandoffRequest.Now]). */
     data class Playing(val now: RemoteNow?) : HandoffResult
+    data class Library(val batch: PeerLibraryBatch) : HandoffResult
 }
 
 /** What a caller asks of the other side, once the link is up. */
 sealed interface HandoffRequest {
     data object Move : HandoffRequest
     data object Pull : HandoffRequest
+    data object SafeMove : HandoffRequest
+    data object SafePull : HandoffRequest
+    data class SyncLibrary(val batch: PeerLibraryBatch) : HandoffRequest
     data class Remote(val key: RemoteKey, val value: Long = 0) : HandoffRequest
     data object Now : HandoffRequest
     data class Add(val songs: List<Song>, val next: Boolean) : HandoffRequest
@@ -125,6 +149,7 @@ class HandoffPeer(
     private val local: HandoffLocal,
     /** A stranger's whole handshake ([HANDSHAKE_MS]; shorter in tests). */
     private val handshakeMs: Long = HANDSHAKE_MS,
+    private val agreement: LinkAgreement = LegacyAgreement,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /** Pairing tries that reached the code, in the last minute, by address. */
@@ -150,7 +175,7 @@ class HandoffPeer(
 
     /** Everything both sides said (TV or not too), which every key and proof is bound to. */
     private fun transcript(callerDevice: String, receiverDevice: String, callerKey: String, receiverKey: String, callerNonce: String, receiverNonce: String, callerTv: Boolean, receiverTv: Boolean) =
-        "v${Handoff.VERSION}|$callerDevice|$receiverDevice|$callerKey|$receiverKey|$callerNonce|$receiverNonce|${if (callerTv) 1 else 0}${if (receiverTv) 1 else 0}"
+        "v${HandoffWire.VERSION}|$callerDevice|$receiverDevice|$callerKey|$receiverKey|$callerNonce|$receiverNonce|${if (callerTv) 1 else 0}${if (receiverTv) 1 else 0}"
 
     /**
      * The receiving side, for one connection. Blocking. Until the caller has proved its key (or paired) the connection
@@ -161,15 +186,15 @@ class HandoffPeer(
         link.timeout(8_000)
         val hello = link.read() as? HMsg.Hello ?: return
         val theirKey = LinkKeys.unhex(hello.key)
-        if (hello.version != Handoff.VERSION || theirKey?.size != 32 || hello.nonce.length != 32) {
+        if (hello.version != HandoffWire.VERSION || theirKey?.size != 32 || hello.nonce.length != 32) {
             link.send(HMsg.Denied(tr(R.string.both_devices_need_the_latest_prism))); return
         }
         val them = hello.name.trim().take(60).ifBlank { tr(R.string.another_device) }
-        val mine = X25519.newPrivateKey()
-        val myKey = LinkKeys.hex(X25519.publicKey(mine))
+        val mine = agreement.newPrivateKey()
+        val myKey = LinkKeys.hex(agreement.publicKey(mine))
         val nonce = LinkKeys.hex(LinkKeys.nonce())
         link.send(HMsg.Challenge(local.name, local.device, nonce, myKey, local.isTv))
-        val shared = X25519.shared(mine, theirKey) ?: return
+        val shared = agreement.shared(mine, theirKey) ?: return
         val t = transcript(hello.device, local.device, hello.key, myKey, hello.nonce, nonce, hello.tv, local.isTv)
         val pairingKey: ByteArray = when (val m = link.read()) {
             is HMsg.Auth -> {
@@ -192,7 +217,7 @@ class HandoffPeer(
                     link.send(HMsg.EnterCode)
                     link.deadline(PAIR_WAIT_MS + handshakeMs)
                     link.timeout(PAIR_WAIT_MS)
-                    val matched = confirmCode(link, code, caller = false, own = X25519.publicKey(mine), other = theirKey)
+                    val matched = confirmCode(link, code, caller = false, own = agreement.publicKey(mine), other = theirKey)
                     ended = true
                     if (!local.pairingEnded(code, matched)) {
                         Thread.sleep(700)
@@ -220,8 +245,39 @@ class HandoffPeer(
         link.send(HMsg.AuthOk(LinkKeys.proof(pairingKey, "s", t)))
         val (toReceiver, toCaller) = LinkKeys.sessionKeys(shared, pairingKey, t)
         link.channel = SealedChannel(sendKey = toCaller, receiveKey = toReceiver)
-        link.timeout(20_000)
-        when (val cmd = link.read()) {
+        link.timeout(40_000)
+        val cmd = link.read()
+        if (cmd is HMsg.SafeMove || cmd == HMsg.SafePull || cmd is HMsg.LibrarySync) link.deadline(65_000)
+        if (local.secretFor(hello.device) != LinkKeys.hex(pairingKey)) return
+        if (transferLock.isLocked && (cmd is HMsg.Move || cmd == HMsg.Pull || cmd is HMsg.Remote || cmd is HMsg.Add || cmd is HMsg.FollowStart)) {
+            link.send(HMsg.Denied("Transfer in progress")); return
+        }
+        when (cmd) {
+            is HMsg.SafeMove -> {
+                val clean = cmd.snapshot.safe() ?: run { link.send(HMsg.Denied("Queue contains unsupported media")); return }
+                // Recheck that the pairing still exists before any playback mutation.
+                if (local.secretFor(hello.device) != LinkKeys.hex(pairingKey)) return
+                receiveTransfer(link, clean, them) { local.secretFor(hello.device) == LinkKeys.hex(pairingKey) }
+            }
+            HMsg.SafePull -> {
+                if (!transferLock.tryLock()) { link.send(HMsg.Denied("Another transfer is in progress")); return }
+                try {
+                val s = local.snapshot()?.safe() ?: run { link.send(HMsg.Denied("Queue contains unsupported media or is empty")); return }
+                link.send(HMsg.Snap(s))
+                if (link.read() != HMsg.TransferReady) return
+                if (local.secretFor(hello.device) != LinkKeys.hex(pairingKey)) return
+                val at = local.pauseTransfer(s) ?: run { link.send(HMsg.Denied("Source changed before transfer")); return }
+                // Never automatically resume on lost acknowledgement after commit.
+                link.send(HMsg.TransferCommit(at))
+                link.read()
+                } finally { transferLock.unlock() }
+            }
+            is HMsg.LibrarySync -> {
+                if (local.secretFor(hello.device) != LinkKeys.hex(pairingKey)) return
+                val batch = cmd.batch.validated()
+                val answer = batch?.let { local.exchangeLibrary(it) }?.validated()
+                link.send(answer?.let { HMsg.LibrarySyncResult(it) } ?: HMsg.Denied("Local library exchange is disabled or invalid"))
+            }
             is HMsg.Move -> {
                 val s = cmd.snapshot.cleaned()
                 if (s == null) link.send(HMsg.Denied(tr(R.string.what_s_playing_on_is_only, them, them)))
@@ -271,10 +327,10 @@ class HandoffPeer(
         // The whole request, the code's wait included (a device that answers a byte at a time can't hold it for ever).
         link.deadline(PAIR_WAIT_MS + REQUEST_MS)
         link.timeout(8_000)
-        val mine = X25519.newPrivateKey()
-        val myKey = LinkKeys.hex(X25519.publicKey(mine))
+        val mine = agreement.newPrivateKey()
+        val myKey = LinkKeys.hex(agreement.publicKey(mine))
         val nonce = LinkKeys.hex(LinkKeys.nonce())
-        if (!link.send(HMsg.Hello(local.name, local.device, Handoff.VERSION, myKey, nonce, local.isTv))) return HandoffResult.Failed(tr(R.string.couldn_t_reach_it))
+        if (!link.send(HMsg.Hello(local.name, local.device, HandoffWire.VERSION, myKey, nonce, local.isTv))) return HandoffResult.Failed(tr(R.string.couldn_t_reach_it))
         val ch = when (val m = link.read()) {
             is HMsg.Challenge -> m
             is HMsg.Denied -> return HandoffResult.Failed(m.reason)
@@ -282,7 +338,7 @@ class HandoffPeer(
         }
         val them = ch.name.trim().take(60).ifBlank { tr(R.string.the_other_device) }
         val theirKey = LinkKeys.unhex(ch.key)?.takeIf { it.size == 32 } ?: return HandoffResult.Failed(tr(R.string.both_devices_need_the_latest_prism))
-        val shared = X25519.shared(mine, theirKey) ?: return HandoffResult.Failed(tr(R.string.it_didn_t_answer))
+        val shared = agreement.shared(mine, theirKey) ?: return HandoffResult.Failed(tr(R.string.it_didn_t_answer))
         // Someone else answering where the expected device was (another device, or one pretending).
         if (expect.device != null && ch.device != expect.device) return HandoffResult.Failed(tr(R.string.didn_t_answer, them))
         val t = transcript(local.device, ch.device, myKey, ch.key, nonce, ch.nonce, local.isTv, ch.tv)
@@ -307,7 +363,7 @@ class HandoffPeer(
             link.timeout(PAIR_WAIT_MS)
             val code = askCode(them)?.filter { it.isDigit() }?.takeIf { it.length == 6 } ?: return HandoffResult.Cancelled
             link.timeout(10_000)
-            if (!confirmCode(link, code, caller = true, own = X25519.publicKey(mine), other = theirKey)) {
+            if (!confirmCode(link, code, caller = true, own = agreement.publicKey(mine), other = theirKey)) {
                 return HandoffResult.Failed(tr(R.string.that_code_didn_t_match_try))
             }
             when (val r = link.read()) {
@@ -331,10 +387,47 @@ class HandoffPeer(
             }
             else -> return HandoffResult.Failed(tr(R.string.didn_t_answer, them))
         }
-        val (toReceiver, toCaller) = LinkKeys.sessionKeys(shared, pairingKey, t)
+        val authenticatedKey = pairingKey
+        val (toReceiver, toCaller) = LinkKeys.sessionKeys(shared, authenticatedKey, t)
         link.channel = SealedChannel(sendKey = toReceiver, receiveKey = toCaller)
-        link.timeout(20_000)
+        link.timeout(40_000)
         return when (request) {
+            HandoffRequest.SafeMove -> {
+                val s = local.snapshot()?.safe() ?: return HandoffResult.Failed("Queue contains unsupported media or is empty")
+                if (!link.send(HMsg.SafeMove(s))) return HandoffResult.Failed("Could not send transfer")
+                when (val answer = link.read()) {
+                    HMsg.TransferReady -> {
+                        if (local.secretFor(ch.device) != LinkKeys.hex(authenticatedKey)) return HandoffResult.Failed("Pairing revoked")
+                        val at = local.pauseTransfer(s) ?: return HandoffResult.Failed("Source changed; destination will remain paused")
+                        if (!link.send(HMsg.TransferCommit(at))) return HandoffResult.Failed("Transfer outcome uncertain; source remains paused")
+                        if (link.read() == HMsg.Moved) HandoffResult.Done(peer = LinkPeer(ch.device, them, ch.tv))
+                        else HandoffResult.Failed("Transfer not acknowledged; source remains paused. Check destination before resuming.")
+                    }
+                    is HMsg.Denied -> HandoffResult.Failed(answer.reason)
+                    else -> HandoffResult.Failed("Destination did not prepare; source unchanged")
+                }
+            }
+            HandoffRequest.SafePull -> {
+                if (!link.send(HMsg.SafePull)) return HandoffResult.Failed("Could not request transfer")
+                when (val answer = link.read()) {
+                    is HMsg.Snap -> {
+                        val clean = answer.snapshot.safe() ?: return HandoffResult.Failed("Invalid queue")
+                        if (receiveTransfer(link, clean, them) { local.secretFor(ch.device) == LinkKeys.hex(authenticatedKey) }) HandoffResult.Done(peer = LinkPeer(ch.device, them, ch.tv))
+                        else HandoffResult.Failed("Transfer did not complete; check both devices")
+                    }
+                    is HMsg.Denied -> HandoffResult.Failed(answer.reason)
+                    else -> HandoffResult.Failed("No portable queue received")
+                }
+            }
+            is HandoffRequest.SyncLibrary -> {
+                val batch = request.batch.validated() ?: return HandoffResult.Failed("Invalid library exchange")
+                if (!link.send(HMsg.LibrarySync(batch))) return HandoffResult.Failed("Could not send library exchange")
+                when(val answer = link.read()) {
+                    is HMsg.LibrarySyncResult -> answer.batch.validated()?.let { HandoffResult.Library(it) } ?: HandoffResult.Failed("Invalid library response")
+                    is HMsg.Denied -> HandoffResult.Failed(answer.reason)
+                    else -> HandoffResult.Failed("No library response")
+                }
+            }
             HandoffRequest.Pair -> { link.send(HMsg.Ok); HandoffResult.Done(peer = LinkPeer(ch.device, them, ch.tv)) }
             HandoffRequest.Move -> {
                 val s = local.snapshot() ?: return HandoffResult.Failed(tr(R.string.nothing_s_playing_here))
@@ -381,6 +474,29 @@ class HandoffPeer(
             }
         }
     }
+
+    /** Both directions use the same prepare/ready/commit sequence. A broken pre-commit link never starts playback. */
+    private fun receiveTransfer(link: HLink, s: HandoffSnapshot, them: String, authorized: () -> Boolean): Boolean {
+        if (!transferLock.tryLock()) { link.send(HMsg.Denied("Another transfer is in progress")); return false }
+        var prepared = false
+        var committed = false
+        try {
+            val error = local.prepareTransfer(s, them)
+            if (error != null) { link.send(HMsg.Denied(error)); return false }
+            prepared = true
+            if (!link.send(HMsg.TransferReady)) return false
+            val commit = link.read() as? HMsg.TransferCommit ?: return false
+            if (!authorized() || commit.positionMs !in 0..86_400_000L) return false
+            val result = local.commitTransfer(s, commit.positionMs, them)
+            if (result != null) { link.send(HMsg.Denied(result)); return false }
+            committed = true
+            return link.send(HMsg.Moved)
+        } finally {
+            if (prepared && !committed) local.cancelTransfer(s)
+            transferLock.unlock()
+        }
+    }
+    private val transferLock = java.util.concurrent.locks.ReentrantLock()
 
     /** Sends [m] and reads the other side's Ok (Done) or Denied (Failed). */
     private fun answer(link: HLink, m: HMsg, them: String): HandoffResult {

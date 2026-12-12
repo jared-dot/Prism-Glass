@@ -2,6 +2,8 @@ package com.prism.music.connect
 
 import com.prism.music.R
 import com.prism.music.tr
+import androidx.room.withTransaction
+import com.prism.music.data.db.toEntity
 import android.app.Application
 import android.content.Context
 import android.net.nsd.NsdManager
@@ -55,6 +57,7 @@ data class ShownCode(val code: String, val from: String)
  */
 class Handoff(private val app: Application, private val c: AppContainer) : HandoffLocal {
     private val prefs = app.getSharedPreferences("connect_handoff", Context.MODE_PRIVATE)
+    private val vault = AndroidPairingVault(prefs)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nsd: NsdManager? by lazy { app.getSystemService(NsdManager::class.java) }
     private val peer = HandoffPeer(this)
@@ -93,8 +96,11 @@ class Handoff(private val app: Application, private val c: AppContainer) : Hando
             val who = c.displayName(first = true)
             val base = if (who.isNotBlank()) "$who's ${Build.MODEL}" else Build.MODEL ?: "Prism"
             // Two copies of Prism on one phone (a test copy beside the real one) need telling apart.
-            return if (label != "Prism") "$base ($label)" else base
+            val form = if (isTv) "TV" else if (app.resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "phone"
+            return if (label != "Prism") "$base ($form · $label)" else "$base ($form)"
         }
+
+    fun localEndpoint(): String? = Lan.ownAddress()?.let { host -> server?.localPort?.let { "$host:$it" } }
 
     // ------------------------------------------------------------ Pairings
 
@@ -103,17 +109,17 @@ class Handoff(private val app: Application, private val c: AppContainer) : Hando
         id to (prefs.getString("n:$id", null) ?: tr(R.string.a_prism_device))
     }.sortedBy { it.second.lowercase() }
 
-    override fun secretFor(device: String): String? = prefs.getString("k:$device", null)
+    override fun secretFor(device: String): String? = vault.read(device)
 
     override fun savePairing(device: String, name: String, secret: String) {
-        prefs.edit().putString("k:$device", secret).putString("n:$device", name).apply()
+        vault.write(device, name, secret)
         _pairings.value = pairings()
         refreshPaired()
         _pairedWith.tryEmit(name)
     }
 
     override fun forget(device: String) {
-        prefs.edit().remove("k:$device").remove("n:$device").apply()
+        vault.forget(device)
         _pairings.value = pairings()
         refreshPaired()
     }
@@ -184,6 +190,95 @@ class Handoff(private val app: Application, private val c: AppContainer) : Hando
         }
         _events.tryEmit(tr(R.string.playing_here_from, from))
         return null
+    }
+
+    // The safe extension keeps the candidate paused until the source has acknowledged stopping.
+    private var peerPrevious: HandoffSnapshot? = null
+    private fun matchesTransfer(s: HandoffSnapshot): Boolean {
+        val p = c.player.player ?: return false
+        return p.currentMediaItemIndex == s.index && p.mediaItemCount == s.songs.size &&
+            s.songs.indices.all { p.getMediaItemAt(it).mediaId == s.songs[it].id }
+    }
+    private fun prepared(s: HandoffSnapshot): Boolean = runBlocking(Dispatchers.Main) {
+        val p = c.player.player ?: return@runBlocking false
+        matchesTransfer(s) && !p.playWhenReady && p.playbackParameters.speed==1f && p.playbackParameters.pitch==1f && p.playbackState == androidx.media3.common.Player.STATE_READY
+    }
+    private fun awaitPrepared(s: HandoffSnapshot): Boolean = runBlocking {
+        withTimeoutOrNull(12_000) { while (!prepared(s)) delay(80); true } == true
+    }
+    override fun prepareTransfer(s: HandoffSnapshot, from: String): String? {
+        peerPrevious = snapshot()
+        val accepted = runBlocking(Dispatchers.Main) {
+            if (c.cast.casting || c.mixState.blend.value!=null || c.mixState.carrying.value!=null || c.player.playWhenReady || (s.playing && !onScreen())) return@runBlocking false
+            c.player.takeOver(s.songs,s.index,s.positionMs,false,s.order.takeIf { s.shuffle },s.repeat,s.title.ifBlank { from })
+            true
+        }
+        if (!accepted) { peerPrevious = null; return "Open Prism and pause this device before moving playback here" }
+        if (!awaitPrepared(s)) { cancelTransfer(s); return "Destination could not prepare the track" }
+        return null
+    }
+    override fun commitTransfer(s: HandoffSnapshot, positionMs: Long, from: String): String? {
+        val accepted = runBlocking(Dispatchers.Main) {
+            val p = c.player.player ?: return@runBlocking false
+            if (!matchesTransfer(s) || p.playWhenReady || (s.playing && !onScreen())) return@runBlocking false
+            p.seekTo(positionMs.coerceAtMost(p.duration.takeIf { it > 0 } ?: positionMs)); true
+        }
+        if (!accepted || !awaitPrepared(s)) return "Destination changed or could not seek"
+        val started = runBlocking(Dispatchers.Main) {
+            if (!matchesTransfer(s) || c.player.playWhenReady) return@runBlocking false
+            c.player.setPlaying(s.playing); true
+        }
+        if (!started) return "Destination changed before commit"
+        if (s.playing && runBlocking { withTimeoutOrNull(8_000) { while (!c.player.isPlaying.value) delay(80); true } } != true) {
+            runBlocking(Dispatchers.Main) { if (matchesTransfer(s)) c.player.setPlaying(false) }
+            return "Destination could not start; source remains paused"
+        }
+        peerPrevious = null
+        _events.tryEmit("Playback received from $from")
+        return null
+    }
+    override fun cancelTransfer(s: HandoffSnapshot) {
+        val old = peerPrevious; peerPrevious = null
+        runBlocking(Dispatchers.Main) {
+            if (!matchesTransfer(s) || c.player.playWhenReady) return@runBlocking
+            if (old != null) c.player.takeOver(old.songs,old.index,old.positionMs,false,old.order.takeIf{old.shuffle},old.repeat,old.title)
+            else c.player.stop()
+        }
+    }
+    override fun pauseTransfer(s: HandoffSnapshot): Long? = runBlocking(Dispatchers.Main) {
+        val p = c.player.player ?: return@runBlocking null
+        if (!matchesTransfer(s) || p.playWhenReady != s.playing || c.cast.casting || c.mixState.blend.value!=null || c.mixState.carrying.value!=null || p.playbackParameters.speed!=1f || p.playbackParameters.pitch!=1f) return@runBlocking null
+        p.pause()
+        if (p.playWhenReady) null else p.currentPosition.coerceAtLeast(0)
+    }
+
+    private val _libraryExchange = MutableStateFlow(false)
+    val libraryExchange: StateFlow<Boolean> = _libraryExchange.asStateFlow()
+    fun allowLibraryExchange(on: Boolean) { _libraryExchange.value = on && !c.settings.current.isLoggedIn && !isTv }
+    /** One explicit, paired exchange while enabled, in a Room transaction. No provider write or account merge. */
+    override fun exchangeLibrary(batch: PeerLibraryBatch): PeerLibraryBatch? = runBlocking(Dispatchers.IO) {
+        if (!_libraryExchange.compareAndSet(true,false) || c.settings.current.isLoggedIn || isTv) return@runBlocking null
+        val clean = batch.validated() ?: return@runBlocking null
+        c.db.withTransaction {
+            check(!c.settings.current.isLoggedIn)
+            val dao = c.db.songs(); val plays = c.db.plays()
+            val favorites = dao.liked().map { it.toSong() }.mapNotNull { with(PeerLibraryBatch) { it.portable() } }.take(PeerLibraryBatch.MAX_FAVORITES)
+            val allEvents = plays.eventsSince(0L)
+            val recent = allEvents.sortedByDescending { it.timestamp }.take(PeerLibraryBatch.MAX_LISTENS)
+            val history = recent.mapNotNull { e -> dao.get(e.songId)?.toSong()?.let { song -> with(PeerLibraryBatch) { song.portable() } }?.let { PeerListen(it,e.timestamp,e.playedMs,e.excluded) } }
+            val reply = PeerLibraryBatch(favorites=favorites,listens=history).validated() ?: error("Invalid local library")
+            val known = allEvents.mapTo(HashSet()) { Triple(it.songId,it.timestamp,it.playedMs) }
+            for (song in clean.favorites) {
+                val existing=dao.get(song.id)
+                if (existing?.liked != true) dao.upsert((existing ?: song.toEntity()).copy(liked=true,likedAt=System.currentTimeMillis()))
+            }
+            for (e in clean.listens) if (known.add(e.identity)) {
+                val existing=dao.get(e.song.id)
+                dao.upsert((existing ?: e.song.toEntity()).copy(lastPlayed=maxOf(existing?.lastPlayed ?: 0L,e.timestamp)))
+                plays.insert(com.prism.music.data.db.PlayEventEntity(songId=e.song.id,timestamp=e.timestamp,playedMs=e.playedMs,source="peer",excluded=true))
+            }
+            reply
+        }.also { _events.tryEmit("Local favorites and listening history merged from paired device") }
     }
 
     private fun onScreen(): Boolean {
@@ -681,7 +776,7 @@ class Handoff(private val app: Application, private val c: AppContainer) : Hando
                     )
                     is HandoffResult.Failed -> _events.tryEmit(result.reason)
                     HandoffResult.Unpaired -> _events.tryEmit(tr(R.string.didn_t_accept_the_pairing_try, d.name))
-                    HandoffResult.Cancelled, is HandoffResult.Playing -> Unit
+                    HandoffResult.Cancelled, is HandoffResult.Playing, is HandoffResult.Library -> Unit
                 }
             } finally {
                 _busy.value = null
@@ -780,7 +875,7 @@ class Handoff(private val app: Application, private val c: AppContainer) : Hando
     companion object {
         private const val TAG = "PrismHandoff"
         /** 2 (1.8.0): X25519 + AES-GCM; a version 1 Prism is told both need the latest. */
-        const val VERSION = 2
+        const val VERSION = HandoffWire.VERSION
         const val PORT = 47321
         private const val SERVICE_LABEL = "_prismconnect"
         private const val SERVICE = "$SERVICE_LABEL._tcp"

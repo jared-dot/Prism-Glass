@@ -49,12 +49,25 @@ data class HandoffSnapshot(
         )
     }
 
+    /** The safe extension refuses unsupported entries instead of silently losing queue state. */
+    fun safe(): HandoffSnapshot? {
+        if (left != 0 || songs.isEmpty() || songs.size > MAX_SONGS || index !in songs.indices || positionMs !in 0..86_400_000L) return null
+        if (songs.any { it.isUpload || it.isLocal || it.isRss || it.isLive || it.isEpisode }) return null
+        val clean = cleaned() ?: return null
+        if (clean.songs.size != songs.size || (shuffle && !clean.shuffle) || repeat !in 0..2) return null
+        return clean.copy(songs=clean.songs.map { with(PeerLibraryBatch) { it.portable() } ?: return null })
+    }
+
     /** How many songs the queue had that couldn't come (files on the other phone). */
     fun leftOut(cleaned: HandoffSnapshot): Int = songs.size - cleaned.songs.size + left.coerceIn(0, 100_000)
 
     companion object { const val MAX_SONGS = 2_000 }
 }
 
+/** Version 2 remains compatible with existing Prism pairing; the new commands are explicit extensions. */
+object HandoffWire { const val VERSION = 2 }
+
+/** Acknowledged transfer extensions: never use legacy Move/Pull from a desktop. */
 /** What a TV is playing, for a phone being its remote. */
 @Serializable
 data class RemoteNow(
@@ -137,7 +150,7 @@ data class TvAct(
 @Serializable
 sealed class HMsg {
     @Serializable @SerialName("hello")
-    data class Hello(val name: String, val device: String, val version: Int = Handoff.VERSION, val key: String = "", val nonce: String = "", val tv: Boolean = false) : HMsg()
+    data class Hello(val name: String, val device: String, val version: Int = HandoffWire.VERSION, val key: String = "", val nonce: String = "", val tv: Boolean = false) : HMsg()
 
     /** The receiving side's answer: who it is, its own fresh key and number. */
     @Serializable @SerialName("challenge")
@@ -190,6 +203,19 @@ sealed class HMsg {
     /** It's playing on this side now: the other side can stop. */
     @Serializable @SerialName("moved")
     data object Moved : HMsg()
+
+    @Serializable @SerialName("safe_move")
+    data class SafeMove(val snapshot: HandoffSnapshot) : HMsg()
+    @Serializable @SerialName("safe_pull")
+    data object SafePull : HMsg()
+    @Serializable @SerialName("transfer_ready")
+    data object TransferReady : HMsg()
+    @Serializable @SerialName("transfer_commit")
+    data class TransferCommit(val positionMs: Long) : HMsg()
+    @Serializable @SerialName("library_sync_v1")
+    data class LibrarySync(val batch: PeerLibraryBatch) : HMsg()
+    @Serializable @SerialName("library_sync_result_v1")
+    data class LibrarySyncResult(val batch: PeerLibraryBatch) : HMsg()
 
     /** A remote's button ([value]: the place for SEEK_TO, the jump for SEEK_BY, in ms). */
     @Serializable @SerialName("remote")

@@ -253,3 +253,13 @@ Standalone rule and folder fixtures and actual SmartQuery SQL fixtures passed; f
 - Sing: PARTIALLY IMPLEMENTED — exact paired mix, progressive CPU vocal prefix publication, dry fallback, gain ramp and bounded disk admission. Full inference and native alignment unverified; seek-first, accelerator backend and adaptive cache lifecycle incomplete.
 - Video: PARTIALLY IMPLEMENTED — real local file video surface driven by audio state, visible lifetime, no second audio. Native playback unverified. Online Canvas and authorized music video retrieval/clip caching are missing.
 - Spotify: PARTIALLY IMPLEMENTED — linked read-only Liked Songs list via strict two-pass complete reads, original matching and atomic publication. Local Favorites unchanged. Actual two-way sync, provider mutations, complete account visibility/isolation and portable link metadata missing. All previous master requirements remain.
+
+## Priority update — source-only after efa39eb3
+
+- Google/YouTube account: PARTIAL, official read-only OAuth Data API library + public local copy; private YouTube Music account catalogue remains missing.
+- Canvas: PARTIAL, public video discovery/original frame judge, metadata cache, online animated Now Playing surface; native/live playback unverified, offline media cache/Spotify/immersive/full video still missing.
+- Secure device links: PARTIAL, canonical original encrypted peer and PC-initiated private-LAN pairing/requests, protected keys; no PC listener/discovery or audit yet.
+- Sync: PARTIAL, manual explicitly approved bounded additive Favorites/history exchange, real repositories; durable change journal, conflict and deletion semantics and other categories missing.
+- Handoff: PARTIAL, two-direction PC-initiated prepare-pause-commit, actual player adapters and remote Android controls; native verification, persistent ownership, PC receiver and full modes missing.
+- Original parity requirements retained. See CODEX-FINAL-VERIFICATION and SHARED-CORE-PARITY for exact integration and outstanding boundaries.
+

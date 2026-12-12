@@ -56,3 +56,13 @@ playback/MixLengths.kt
 playback/MixMoves.kt
 playback/FxScript.kt
 playback/DjSequencer.kt
+connect/LinkCrypto.kt
+connect/HandoffProtocol.kt
+connect/HandoffPeer.kt
+connect/BringTransfer.kt
+connect/PeerLibrary.kt
+playback/together/Protocol.kt
+data/canvas/ClipGate.kt
+data/canvas/CanvasGrid.kt
+data/canvas/CanvasBars.kt
+data/canvas/FrameJudge.kt

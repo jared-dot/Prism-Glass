@@ -34,3 +34,8 @@ DesktopKaraoke decodes exact mix first, publishes a per-session immutable pair r
 DesktopLocalVideo uses existing JavaCV/FFmpeg silent local decode, consumed audio position and bounded 480p-equivalent conversion, visible-pane lifetime and independent audio output unchanged. Main Now Playing/immersive local video toggle. Online Canvas discovery/clip repository/animated backgrounds not connected.
 
 SpotifyParse.completeSavedTracksPage and ApiLibrary.completeSavedTracks reuse canonical Spotify API, strict pagination and count/duplicate checks. DesktopSpotify links an account-scoped reserved liked-track ID, requires two matching complete ordered reads, hashes snapshot and uses existing mirror transaction/manual matching. Remote absence never alters local Favorites. No schema change, no provider writes.
+
+## Priority shared boundaries after efa39eb3
+
+Ten extra canonical JVM source paths (68 allowlisted total): original Connect HandoffPeer/HandoffProtocol/LinkCrypto/BringTransfer/together Protocol + PeerLibrary, original Canvas ClipGate/Grid/Bars/FrameJudge. Android and desktop consume same wire/validation/judge logic. LinkAgreement uses Windows JCA vs original Android compatibility implementation. Android Room/Media3/Keystore and desktop preferences/JDBC/PCM/DPAPI remain native adapters. Official YouTube Data API adapter is distinct from original cookie-based InnerTube; no mixing of authentication tokens into anonymous stream resolution. Full shared repository and application state migration remains unfinished. See SHARED-CORE-PARITY.
+

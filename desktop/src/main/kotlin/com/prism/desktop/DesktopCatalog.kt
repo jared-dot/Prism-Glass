@@ -10,7 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.schabi.newpipe.extractor.NewPipe
@@ -27,12 +27,14 @@ internal class DesktopCatalog(private val store: DesktopStore) {
     private val json = Json { ignoreUnknownKeys = true }
     private val http = OkHttpClient.Builder().cache(okhttp3.Cache(java.io.File(store.cacheDirectory(),"http"),32L*1024*1024)).connectTimeout(12, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build()
     @Volatile private var visitor = ""
-    val music = YouTubeMusic(InnerTube(http, { CatalogSettings(visitorData = visitor) }, { visitor = it })).apply {
+    private val tube=InnerTube(http, { CatalogSettings(visitorData = visitor) }, { visitor = it })
+    val music = YouTubeMusic(tube).apply {
         moodsCache = MoodsCache(store.cacheDirectory())
     }
     private val songs = LinkedHashMap<String, Song>().apply {
         runCatching { json.decodeFromString(ListSerializer(Song.serializer()), store.get("onlineSongs", "[]")) }.getOrDefault(emptyList()).forEach { put(it.id, it) }
     }
+    val canvas by lazy { DesktopOnlineCanvas(this, java.io.File(store.cacheDirectory(),"canvas-metadata")) }
     private val streamLock = Any()
     private val extractor by lazy {
         val locale = Locale.getDefault()
@@ -46,7 +48,36 @@ internal class DesktopCatalog(private val store: DesktopStore) {
         if(changed) store.set("onlineSongs", json.encodeToString(ListSerializer(Song.serializer()), songs.values.toList()))
         return accepted.map { "ytm:${it.id}" }
     }
+    @Synchronized fun rememberPeerSongs(values:List<Song>):List<String> = rememberSongs(values.map{songs[it.id] ?: it})
     @Synchronized fun song(key: String?): Song? = key?.takeIf(::isOnline)?.let { songs[it.removePrefix("ytm:")] }
+    // Only public catalogue metadata may enter local library or the public stream resolver.
+    suspend fun publicAccountSong(id:String):Song? {
+        if(!isVideoId(id))return null
+        val result=music.next(id,queue=false).songs.firstOrNull{it.id==id} ?: return null
+        if(!com.prism.music.data.canvas.ClipGate.isSong(result) || publicVideoDetails(id)==null)return null
+        // The normal public resolver performs the final playable-source check. No OAuth token is provided.
+        return result
+    }
+    suspend fun canvasCandidates(song:Song):List<String> {
+        val first=if(song.isVideo)song.id else music.findMusicVideo(song)
+        return (listOfNotNull(first)+music.otherMusicVideos(song,setOfNotNull(first)){com.prism.music.data.canvas.ClipGate.titleSays(song.title,it)}).distinct().filter(::isVideoId).take(3)
+    }
+    suspend fun publicVideoDetails(id:String):JsonObject? {
+        require(isVideoId(id));val response=tube.post("player",buildJsonObject{put("videoId",id)})
+        val d=response["videoDetails"] as? JsonObject ?: return null
+        fun field(k:String)=(d[k] as? JsonPrimitive)?.contentOrNull
+        val status=(response["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive
+        if(status?.contentOrNull!="OK"||field("isPrivate")=="true"||field("isLiveContent")=="true"||field("isLive")=="true")return null
+        return d
+    }
+    fun publicVideoSource(id:String):String?=synchronized(streamLock){
+        require(isVideoId(id));check(extractor)
+        val info=StreamInfo.getInfo(ServiceList.YouTube,"https://www.youtube.com/watch?v=$id")
+        if(info.ageLimit>0)return@synchronized null
+        val video=(info.videoOnlyStreams+info.videoStreams).filter{it.isUrl&&it.deliveryMethod==DeliveryMethod.PROGRESSIVE_HTTP}
+            .mapNotNull{v->val h=Regex("([0-9]+)p").find(v.resolution.orEmpty())?.groupValues?.get(1)?.toIntOrNull();if(h!=null&&h in 144..480)h to v.content else null}.maxByOrNull{it.first}?.second ?: return@synchronized null
+        val u=java.net.URI(video);video.takeIf{u.scheme=="https"&&u.userInfo==null&&u.host?.lowercase()?.let{it=="googlevideo.com"||it.endsWith(".googlevideo.com")}==true}
+    }
     fun title(key: String): String = song(key)?.title ?: if (isOnline(key)) "YouTube Music track" else java.io.File(key).nameWithoutExtension
     private fun downloadedFile(key:String):java.io.File {
         require(isOnline(key))

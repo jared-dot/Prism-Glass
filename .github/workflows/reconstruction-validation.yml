@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug :app:testDebugUnitTest --no-daemon --stacktrace --tests '*TabletSearchMorphTest' --tests '*LrcSingerLabelTest' --tests '*LyricsSyncTest' --tests '*EmbeddedLyricsTest' --tests '*Build7GlassDefaultsTest' --tests '*SmartPlaylistsTest' --tests '*PlaylistFolderHierarchyTest' --tests '*MixTempoTest' --tests '*LoudnessTest' --tests '*MixMovesTest' --tests '*DjSequencerTest' --tests '*KeyDetectorTest' --tests '*SpotifyParseTest'
+          ./gradlew :app:assembleDebug :app:testDebugUnitTest --no-daemon --stacktrace --tests '*TabletSearchMorphTest' --tests '*LrcSingerLabelTest' --tests '*LyricsSyncTest' --tests '*EmbeddedLyricsTest' --tests '*Build7GlassDefaultsTest' --tests '*SmartPlaylistsTest' --tests '*PlaylistFolderHierarchyTest' --tests '*MixTempoTest' --tests '*LoudnessTest' --tests '*MixMovesTest' --tests '*DjSequencerTest' --tests '*KeyDetectorTest' --tests '*SpotifyParseTest' --tests '*PriorityHandoffTest' --tests '*HandoffTest' --tests '*FrameJudgeTest'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

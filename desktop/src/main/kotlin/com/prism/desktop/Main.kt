@@ -323,6 +323,9 @@ fun main() {
         LaunchedEffect(service,accountRevision,activePlaylist){try{activePlaylist?.let{service.autoRefresh(it)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}}
     }
     val musicAnalysis=remember(catalog,desktopLibrary){DesktopMusicAnalysis(catalog,desktopLibrary)}
+    val youtubeAccount by produceState<DesktopYouTubeAccount?>(null,store){value=withContext(Dispatchers.IO){runCatching{DesktopYouTubeAccount(store.youtubeCredentialFile())}.getOrNull()}}
+    val peerLink by produceState<DesktopPeerLink?>(null,store,catalog,player) {value=withContext(Dispatchers.IO){runCatching{DesktopPeerLink(store,catalog,player,desktopLibrary)}.getOrNull()}}
+    var onlineCanvas by remember { mutableStateOf(store.flag("online_canvas",false)) }
     var localVideo by remember(state.path) { mutableStateOf(false) }
     var autoBlend by remember { mutableStateOf(store.flag("autoBlend",false)) }
     var mixStrength by remember { mutableStateOf(store.number("mixStrength",com.prism.music.playback.MixMoves.DEFAULT_STRENGTH).coerceIn(0f,1f)) }
@@ -423,7 +426,8 @@ fun main() {
                                 message="Spotify import: ${imported.matched} matched, ${imported.unmatched} unresolved."
                             } finally {libraryMutationLock.unlock()}
                         }
-                        Text("Windows development port · YouTube Music account sign-in and advanced Android DSP are still being ported.",color=secondary)
+                        DesktopYouTubeAccountPanel(youtubeAccount,catalog){title,keys->scope.launch{libraryMutationLock.lock();try{playlists=withContext(Dispatchers.IO){desktopLibrary.create(title,keys)};libraryLoaded=true}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){message="Could not save public account playlist"}finally{libraryMutationLock.unlock()}}}
+                        DesktopPeerPanel(peerLink,favorites,onMerge={keys->favorites=favorites+keys;store.list("favorites",favorites.toList())},onTransfer={repeat=player.peerRepeatAll();store.set("repeat",repeat.toString())})
                     }
     }
     val haze=rememberHazeState()
@@ -712,6 +716,7 @@ fun main() {
                                             DropdownMenu(actions,{actions=false}) {
                                                 DropdownMenuItem(text={Text("Speed, pitch & track actions")},onClick={actions=false;adjustmentsOpen=true},enabled=state.path!=null)
                                                 DropdownMenuItem(text={Text("Audio settings")},onClick={actions=false;immersive=false;onPage(Page.Settings)})
+                                                if(state.path?.let{DesktopCatalog.isOnline(it)}==true)DropdownMenuItem(text={Text(if(onlineCanvas)"Disable online Canvas" else "Enable online Canvas")},onClick={actions=false;onlineCanvas=!onlineCanvas;store.set("online_canvas",onlineCanvas.toString())})
                                                 if(supportsLocalVideo(state.path))DropdownMenuItem(text={Text(if(localVideo)"Show artwork" else "Show local video")},onClick={actions=false;localVideo=!localVideo})
                                             }
                                         }
@@ -739,7 +744,7 @@ fun main() {
                             if(immersiveTarget && visualPlayerWidth>=780f && retainedPanel=="now") {
                                 Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal=24.dp),horizontalArrangement=Arrangement.spacedBy(32.dp),verticalAlignment=Alignment.CenterVertically) {
                                     BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center) {val size=Modifier.size(minOf(maxWidth,maxHeight,580.dp));val key=state.path
-                                        if(localVideo&&windowVisible&&panel=="now"&&key!=null&&supportsLocalVideo(key))DesktopLocalVideo(player,key,size)else Cover(state.art,size)}
+                                        if(localVideo&&windowVisible&&panel=="now"&&key!=null&&supportsLocalVideo(key))DesktopLocalVideo(player,key,size)else if(onlineCanvas&&!reduced&&windowVisible&&panel=="now"&&key!=null&&DesktopCatalog.isOnline(key))DesktopCanvasArtwork(catalog,player,key,size){Cover(state.art,Modifier.fillMaxSize())}else Cover(state.art,size)}
                                     playerTransport(Modifier.weight(1f).verticalScroll(rememberScrollState()))
                                 }
                             } else {
@@ -749,7 +754,7 @@ fun main() {
                                             val artwork=minOf(maxWidth,(maxHeight-100.dp).coerceAtLeast(64.dp),420.dp)
                                             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally){
                                                 val videoKey=state.path
-                                                if(localVideo&&windowVisible&&panel=="now"&&retainedPanel=="now"&&videoKey!=null&&supportsLocalVideo(videoKey))DesktopLocalVideo(player,videoKey,Modifier.size(artwork))else Cover(state.art,Modifier.size(artwork))
+                                                if(localVideo&&windowVisible&&panel=="now"&&retainedPanel=="now"&&videoKey!=null&&supportsLocalVideo(videoKey))DesktopLocalVideo(player,videoKey,Modifier.size(artwork))else if(onlineCanvas&&!reduced&&windowVisible&&panel=="now"&&retainedPanel=="now"&&videoKey!=null&&DesktopCatalog.isOnline(videoKey))DesktopCanvasArtwork(catalog,player,videoKey,Modifier.size(artwork)){Cover(state.art,Modifier.fillMaxSize())}else Cover(state.art,Modifier.size(artwork))
                                                 if(!immersiveTarget){
                                                     Spacer(Modifier.height(14.dp));Text(state.title.ifBlank{"Nothing playing"},fontSize=20.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.fillMaxWidth(),maxLines=2,overflow=TextOverflow.Ellipsis)
                                                     Text(state.artist,color=playerSecondary,modifier=Modifier.fillMaxWidth(),maxLines=2,overflow=TextOverflow.Ellipsis)

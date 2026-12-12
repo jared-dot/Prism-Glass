@@ -52,3 +52,8 @@ The next priority is compile/test the new source, then finish AutoMix transition
 ## Current handoff — advanced media increment from b925c573
 
 Verified owner HEAD `b925c5733982829a6461f0880cab819d83d8ce8d`: [CI attempt 2](https://github.com/jared-dot/Prism-Glass/actions/runs/48920992817/attempts/2) Android and Windows regression jobs both succeeded; previous Robolectric HTTP 429 did not recur. This is evidence for the baseline only. Apply this changed-files package once, not earlier deliveries. No remote write. New code needs fresh CI. Next task: complete variable-rate Sonic clock and release in TrackPcm/DesktopPlayerConnection; test actual five-move timing, seek and queue interruption; then finish progressive seek-first stems and authorized online clip retrieval. See CODEX-FINAL-VERIFICATION for concrete boundaries. The owner applies via root CMD and reviews/commits/pushes.
+
+## Current source handoff — priority neglected features
+
+Owner baseline efa39eb3003ab9299c6f0e1e5f3b80d124193367, both CI jobs passed attempt 2. New priority delivery adds real official YouTube OAuth library, public online Canvas, encrypted PC-initiated LAN communication, opt-in Favorites/history exchange, safe two-direction playback handoff. These are partial source integrations, not final parity. Read the latest CODEX-FINAL-VERIFICATION.md and SHARED-CORE-PARITY.md. Verify new CI first; fix exact compiler/test failures. Then test authenticated native playback and extend sync journal/PC receiver and Canvas repository, rather than repeating older engine refinements. Use root CMD updater only; no Git writes.
+

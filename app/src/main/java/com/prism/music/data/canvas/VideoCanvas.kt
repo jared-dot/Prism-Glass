@@ -55,14 +55,6 @@ data class SceneCrop(val fromMs: Long, val cropX: Float) {
     }
 }
 
-/** Black bars baked into a video, as shares of its width and height (0.125 top and bottom = a 21:9 film in 16:9). */
-@Serializable
-data class Bars(val left: Float = 0f, val top: Float = 0f, val right: Float = 0f, val bottom: Float = 0f) {
-    val any: Boolean get() = left > 0f || top > 0f || right > 0f || bottom > 0f
-
-    companion object { val NONE = Bars() }
-}
-
 /** Why a song has no loop from its video (kept with the song, shown in diagnostics; names are stored: don't rename). */
 enum class NoClip {
     /** No video found for the song. */
@@ -93,7 +85,6 @@ enum class CanvasSource(val stored: String) {
 }
 
 /** YouTube Music's `musicVideoType` (without its MUSIC_VIDEO_TYPE_ prefix) for an official music video. */
-const val OFFICIAL = "OMV"
 
 /** A guess is asked again after this long; "no loop" too (a video may have been posted since). */
 const val CLIP_RECHECK_MS = 7L * 86_400_000L

@@ -108,6 +108,18 @@ fun SpeakersTvsBrowserPage(bottomPadding: Dp, find: String? = null, showBack: Bo
             SwitchRow(
                 tr(R.string.available_for_handoff), s.handoffAvailable, info = tr(R.string.other_devices_with_prism_on_this), changed = handoffChanged,
             ) { c.settings.setHandoffAvailable(it) }
+            if (s.handoffAvailable) {
+                val exchange by c.handoff.libraryExchange.collectAsState()
+                val endpoint by androidx.compose.runtime.produceState<String?>(null, c.handoff) {
+                    while (true) { value = c.handoff.localEndpoint(); kotlinx.coroutines.delay(1000) }
+                }
+                endpoint?.let { Text("Connect from PC: $it") } ?: Text("Waiting for local connection address…")
+                SwitchRow("Allow one local library exchange", exchange && !s.isLoggedIn,
+                    info = "Signed-out Prism only. Paired devices can merge up to 500 favorites and recent listens. Additive: no deletion or account changes.") {
+                    c.handoff.allowLibraryExchange(it)
+                }
+                if (s.isLoggedIn && exchange) androidx.compose.runtime.LaunchedEffect(s.isLoggedIn) { c.handoff.allowLibraryExchange(false) }
+            }
             val shown by c.handoff.shownCode.collectAsState()
             val paired by c.handoff.pairedDevices.collectAsState()
             if (shown != null || paired.isNotEmpty()) PairedDevicesRow(shown, paired) { c.handoff.forget(it) }

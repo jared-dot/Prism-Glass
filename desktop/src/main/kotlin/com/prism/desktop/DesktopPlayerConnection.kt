@@ -83,6 +83,43 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
     private fun current(g:Long)=!closed.get() && generation==g
     private inline fun update(g:Long, change:(State)->State){ synchronized(lock){if(current(g)) mutable.value=change(mutable.value)} }
     fun playQueue(paths:List<String>,index:Int)=synchronized(lock){load(paths.toList(),index,0.0,true)}
+    fun preparePeerQueue(paths: List<String>, index: Int, seconds: Double, repeatAll: Boolean): Long? = synchronized(lock) {
+        if (closed.get() || wantPlaying || paths.isEmpty() || index !in paths.indices || paths.any { speed(it)!=1.0 || pitch(it)!=0 }) return@synchronized null
+        repeat = repeatAll
+        load(paths, index, seconds, false)
+        generation
+    }
+    fun peerPlaybackMatches(token:Long,paths:List<String>,index:Int)=synchronized(lock){current(token)&&mutable.value.queue==paths&&mutable.value.index==index}
+    fun abortPeerPlayback(token:Long,paths:List<String>,index:Int)=synchronized(lock){
+        if(peerPlaybackMatches(token,paths,index)){wantPlaying=false;output?.pause(true);mutable.value=mutable.value.copy(playing=false)}
+    }
+    fun peerQueueMatches(token: Long, paths: List<String>, index: Int) = synchronized(lock) {
+        current(token) && mutable.value.queue == paths && mutable.value.index == index && !wantPlaying
+    }
+    fun seekPeerQueue(token: Long, paths: List<String>, index: Int, seconds: Double): Long? = synchronized(lock) {
+        if (!peerQueueMatches(token,paths,index)) return@synchronized null
+        load(paths,index,seconds.coerceIn(0.0,mutable.value.duration.takeIf { it>0 } ?: seconds),false)
+        generation
+    }
+    fun commitPeerQueue(token: Long, paths: List<String>, index: Int, play: Boolean): Boolean = synchronized(lock) {
+        if (!peerQueueMatches(token,paths,index) || !mutable.value.ready) return@synchronized false
+        if (play) requestPlaying(true)
+        true
+    }
+    fun cancelPeerQueue(token:Long, old:State, oldRepeat:Boolean) = synchronized(lock) {
+        if (!current(token) || wantPlaying) return@synchronized
+        repeat=oldRepeat
+        if(old.path!=null) load(old.queue,old.index,old.position,false)
+        else { generation++;output?.pause(true);output=null;mutable.value=State(volume=old.volume) }
+    }
+    fun pausePeerQueue(paths: List<String>, index: Int, playing:Boolean): Long? = synchronized(lock) {
+        if (mutable.value.queue != paths || mutable.value.index != index || wantPlaying!=playing) return@synchronized null
+        wantPlaying=false; output?.pause(true); mutable.value=mutable.value.copy(playing=false)
+        if (wantPlaying) null else (mutable.value.position*1000).toLong().coerceAtLeast(0)
+    }
+    fun peerPortableModes(paths:List<String>)=synchronized(lock){paths.all{speed(it)==1.0 && pitch(it)==0}}
+    fun peerRepeatAll(): Boolean = synchronized(lock) { repeat }
+    fun peerWantsPlayback(): Boolean = synchronized(lock) { wantPlaying }
     fun restoreQueue(paths:List<String>,index:Int,seconds:Double)=synchronized(lock){if(mutable.value.queue.isEmpty()) load(paths.toList(),index,seconds,false)}
     fun toggle()=synchronized(lock){val s=mutable.value;if(s.path!=null){
         if(s.error!=null || (!s.ready&&!s.buffering)) load(s.queue,s.index,if(s.duration>0&&s.position>=s.duration-.1)0.0 else s.position,true)
