@@ -1,26 +1,13 @@
-# Validation — accumulated reconstruction
+# Verification evidence
 
-## Executed locally
+| Revision | Scope | Actual result |
+|---|---|---|
+| `152e637e` | Historical stable packaging | Android run 48857026538 and Windows run 48857008049 passed. These builds predate reconstruction. |
+| `ecc9f3b8` | Hosted Android and Windows reconstruction regressions | [Run 48891053560](https://github.com/jared-dot/Prism-Glass/actions/runs/48891053560) passed. |
+| `65c31fdd` | Local Windows Java 21 compilation, five JDBC tests, Android tablet tests | Desktop compiled. Folder migration, repeated merges and two-profile portable ZIP succeeded. Four TabletSearchMorph assertions passed locally. Hosted Windows job passed. Hosted Android job failed downloading Robolectric from Maven Central (HTTP 429). [Run 48908712060](https://github.com/jared-dot/Prism-Glass/actions/runs/48908712060) |
+| `9154e932` | Local Replay, database and Android regressions | Six desktop tests passed. Replay fixture checks both boundaries of a 25-hour day, ranking, streaks, deduplication and privacy. Android ReplayBucketsTest (5), ReplayStatsTest (2), TabletSearchMorphTest (4) all passed. [Hosted run](https://github.com/jared-dot/Prism-Glass/actions/runs/48909341505) |
+| `4092e282` | Local desktop compilation and targeted JDBC/import suite | Seven tests passed. SpotifyImportMatchesTest reopens the database, checks account isolation, persists confirmed choices, ignores unlisted choices and retries misses after seven days. Tests inject catalogue/matcher results. [Hosted run](https://github.com/jared-dot/Prism-Glass/actions/runs/48909615079) |
 
-- Verified repository commit and successful baseline CI runs through GitHub connector; they predate this revision.
-- Retrieved baseline source and checked 33 Main.kt anchors and 19 further exact anchors across Android lyrics, desktop player/store/catalogue/decoder. All matched once. Checkpoint and tablet source transformations include additional fail-closed checks at application time. Full application against a cloned working tree has not run.
-- Local Kotlin 1.9/JDK 21: 2,797 workspace/queue cases passed; LargePanePolicy.kt copied from inspected baseline and Git blob hash exactly verified (`d7f79a8a35d66e74d99152bd79697b8b8cd4d9ad`). Pure policy tests, not rendered UI.
-- Local Kotlin 1.9/JDK 21: 34,856 PCM channel samples passed across 4 original crossfade curves, four fixture lengths and chunk boundaries. Baseline CrossfadeCurve and PcmTransitions Git blob hashes verified before transforming PCM mixer. Tests do not establish native device audio behavior.
-- Python SQLite: exact playlist SQL schema/UPSERT rollback/retry, order, dedupe, cascade, timestamp conflict and reopen passed. Exact preferences SQL schema/list/scalar UPSERT rollback/restart passed. Python SQL tests do not prove Kotlin JDBC migration works.
-- Python script syntax and validation workflow YAML parsing passed. Tablet patch previously tested pure geometry; not device verified.
+Local desktop JVM tests excluded `processResources` while targeting database/import logic. Native DLL and installer testing use the separate Windows workflow. See [HANDOFF](HANDOFF.md) for exact commands. Historical standalone geometry, PCM, and SQL fixture results are retained in Git history.
 
-## Unexecuted / blocked
-
-GitHub `git ls-remote` failed: Could not resolve host github.com. No full clone or Gradle dependency retrieval, Android SDK, Windows OS/WASAPI device, signed-in test accounts, physical tablets or desktop graphics. New Android/Windows source has not been compiled or rendered. New Gradle/JDBC/Compose/native tests and full provider/runtime tests not executed. No source or build distributed as complete. No GitHub workflow was dispatched for this revision because it has not been pushed.
-
-## CI
-
-The new branch-only workflow `.github/workflows/reconstruction-validation.yml` will run focused Android regression tests (tablet search, original LRC/lyrics, embedded lyrics, glass defaults) and desktop native/JVM tests when branch is pushed. The existing independently triggered Android release APK and Windows EXE/MSI/portable workflows are retained unchanged. Use them on the reconstruction branch. On actual devices verify tablet touch and Search, Windows independent panes and animations, audio output/seek/queue, local lyrics, DB migration, installers and upgrades. Do not mistake successful compilation for full parity.
-
-## Continuation validation (new integration)
-
-- Executed local Kotlin 1.9/JDK21 compilation of `DesktopStemMix.kt`, `DesktopLyricDatabase.kt`, `LyricPreferences.desktop.kt` and the standalone `local-validation/StemMixCheck.kt`. The latter ran 338,580 actual stereo channel samples (three sample rates, three starting gains, three targets), checking gain endpoint, finite bounded output and per-frame slew. This tests subtraction and gain control only, not neural inference, decoded alignment or actual playback.
-- Python SQLite ran `validate_lyrics_sql.py` against actual SQL literals from `DesktopLyricDatabase.kt`: schema version, update, namespace, cache miss removal, reopen and persisted data passed. Re-ran prior playlist and preferences SQL tests successfully. Kotlin DAO compiled, JDBC runtime remains untested.
-- Python patch script bytecode compilation and validation workflow YAML parsing passed. Checked pinned Android lyric preference/cache/diagnostic boundary counts, original `TrackPcm` constructor/refill/close, and desktop catalogue / UI call sites from connector reads. Fail-closed baseline hash and exact-anchor checks will run on the user's clone; full patch application has NOT run locally.
-- Added `DesktopContinuationTest.kt` for original OAuth PKCE/state, Windows DPAPI roundtrip with synthetic secrets, SQLite DAO/preferences reopen, original TTML/LRC and sync editor, and stem gain control. Those Gradle tests are not executed. Prior pure checks listed above belong to earlier package, not a new full build.
-- The original neural model release/checksum is pinned, but neither the download nor inference was executed. The actual provider, desktop/native/Android builds and physical runtime are unverified. See `CONTINUATION-BLOCKERS.md` for separation of missing implementation and validation limitations.
+**Runtime acceptance is open.** Physical tablet pane hit testing and search animation, Windows optical/motion comparison, actual device switching, audio, SMTC, sleep/resume, signed-in provider workflows, model inference/GPU, and install/upgrade require appropriate runtimes or accounts. A successful JDBC ZIP round trip covers the exercised fields. Full Android↔Windows data parity, schema migration coverage for all domains and end-to-end VM/device testing remain outstanding. There is no current device-ready artifact recorded for the latest source.

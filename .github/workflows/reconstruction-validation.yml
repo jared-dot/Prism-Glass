@@ -2,6 +2,9 @@ name: Prism reconstruction regressions
 on:
   push:
     branches: [windows-reconstruction]
+    paths-ignore:
+      - 'docs/**'
+      - 'AGENTS.md'
   workflow_dispatch:
 permissions:
   contents: read

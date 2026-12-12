@@ -1,29 +1,15 @@
-# Accumulated reconstruction revision — implementation and resume record
+# Reconstruction milestones
 
-Baseline: `152e637e19d6c0aeeb5abcb53ada3066b19d1d4f`. Both stable workflows passed on that commit: Android run 48857026538, Windows run 48857008049. These do not validate this revision. GitHub showed only main; no remote branch or commit was created. The combined apply script targets the dedicated `windows-reconstruction` branch, accepts the exact baseline or previously applied tablet/Checkpoint 1 changes, and refuses unexpected source edits. It applies all accumulated changes in one operation.
+| Fork commit | Implementation |
+|---|---|
+| `152e637e` | Original stable baseline for this reconstruction. |
+| `51cb0ac9` | Applied reconstruction source, shared playback policies, tablet refinements, desktop workspace, playlist/preferences databases, portable user lyrics and tray. |
+| `82d0d84d` | Connected lyrics translation and WASAPI output selection/recovery. |
+| `dc8775f2` | Connected queued Sing stem preparation and shared adjustment keys. |
+| `39912b2c`, `ecc9f3b8` | Bound native media transport to playback, connected Last.fm auth/listening events and selected C++20 for WinRT. |
+| `6e5eb88c` on main | Reverted the accidental package upload `8fe1123e`. Entire tree verified identical to `152e637e`. This was a stable-branch repair. |
+| `65c31fdd` | Recovered unfinished Work changes. Shared PlaylistFolders, desktop folder UI, SQLite migration, backup membership merging and two-profile ZIP tests. Android local builds now select the same API 37.0 as CI. |
+| `9154e932` | DesktopReplayView, DesktopLibrary.replay and DesktopPlayerConnection playback-state observations in Main connect listening intervals, calendar charts, ranked playback and streaks. Shared Android ListeningHabits and ReplayBuckets. Local paths excluded from portable listening history. |
+| `4092e282` | SpotifyImportMatches, DesktopSpotify, SpotifySettingsPanel and DesktopLibrary schema 3 persist recording candidates, manual confirmations and retry timing. Confirmed recordings enter the current import and are reused on later imports. |
 
-Implemented in source:
-- Original tablet patch and its geometry regression test, incorporated into the same delivery.
-- Checkpoint 1 canonical allowlist (33 byte-identical Kotlin source pairs), transactional playlists/history DB, and asynchronous playlist mutation lane.
-- Canonical Android LRC/LyricLine/LyricWord core extracted without changing parser logic; both platforms compile the same core. Desktop lyric UI displays line/word timing, instrumental gaps and duet alignment; local .lrc/.txt and embedded metadata path added. Full provider, translation, editing, romanization and animation parity is outstanding.
-- Desktop preferences.sqlite3 migration preserves legacy desktop.properties bytes and normalizes five ordered collections. Asynchronous coalesced transactions and error state replace rewriting the properties file. Remaining cached JSON, account data and full Room parity are outstanding.
-- Three-pane Windows workspace: permanent collapsible left navigation, responsive center browsing, independently docked contextual pane, Settings in the center, full-width transport, integrated sidebar search, real playlist selection, artist/album group browsing from saved metadata, resizing and spring layout. Existing catalogue, library, settings and audio functions reused. No artist biography or album metadata is fabricated. Native rendered parity is not established.
-- Queue append, move/remove and shuffle-upcoming are wired to the PCM player connection, including active queue index preservation and invalidation of committed future audio when necessary.
-- Existing equal-power, linear, S-curve and DJ-cut gain algorithms wired to PCM mixing and saved desktop settings. DJ-cut curve is not intelligent DJ Mode or AutoMix.
-- Focused CI validation workflow, desktop regression tests, pure geometry/queue/PCM fixture checks and SQLite SQL checks.
-
-Remaining areas: see FEATURE-PARITY.md, original MASTER-SPEC.md. Full Windows reconstruction is not complete. Missing secure auth, provider/account integrations, advanced mixing/DJ and karaoke, animated Canvas/video, full shared persistence, complete library/personalization and native Windows/device/linking features are major outstanding implementation work. Local environment cannot resolve GitHub or Gradle dependency hosts, has no complete clone/Android SDK or Windows audio/graphics runtime. No builds or runtime tests of the combined revision were executed. No remote repository changes were made.
-
-Next concrete continuation: apply combined revision on dedicated branch and resolve any compilation/test errors from `Prism reconstruction regressions` (new workflow) and existing APK/Windows build jobs. Then continue original source audit and auth/database/platform service migration on the same branch; do not reset these changes. Do not merge until the master spec is verified. Full spec and approved image retained unchanged.
-
-## Further continuation (supersedes earlier outstanding statuses)
-
-This package layers `continuation.py` on the prior integrated patch, accepting its exact source representations as well as the successful baseline and earlier checkpoints. Original Spotify official API OAuth/PKCE, pagination and matcher now have a Windows DPAPI adapter and an actual settings/import UI connected to library state. Full provider mirroring/auth parity remains incomplete. Original complete lyrics repository and provider selection now compile from a common source boundary, with Windows SQLite DAO/preferences and connected lyric selection/editor/sync UI. Original Sing model and separator, sinc resampler and stem storage have a Windows paired PCM preparation path, connected to TrackPcm before DSP/Sonic; no progressive/next-track preparation or GPU fallback implemented. These are integrated in source, not complete runtime-tested feature parity. Earlier status rows and checkpoint notes are historical; the explicit current ledger in `CONTINUATION-BLOCKERS.md` is authoritative for this revision. Retain all work; do not restart.
-
-## Local reconstruction continuation, 2026-12-11
-
-Recovered the unfinished playlist-folder implementation from the Work checkout at ecc9f3b8. Android and desktop now share folder identity, movement and additive backup merging. Desktop Playlists supports folder management through SQLite schema 2. Portable backups read playlists and folders in one transaction. Desktop compilation and all five DesktopLibraryDatabaseTest cases passed on Windows with JDK 21, including migration from schema 1, repeated imports and a two-profile ZIP round trip. Native resources were excluded from this focused JVM test. Android uses the same explicit API 37.0 configuration as CI. Next feature is Replay from persisted listening events.
-
-Desktop Replay now records local-file and online playback intervals, reads the indexed history by calendar range and drives playable rankings, streaks and listening charts using the original Android ReplayBuckets and habits calculation. Local paths are excluded from portable history. Six desktop JDBC/backup/Replay tests and eleven Android ReplayBuckets, ReplayStats and TabletSearchMorph tests passed locally. Desktop playback and rendering still need device testing. Next integration: persist Spotify track matches and candidates across imports and connect manual match review to the actual import path. Full Replay parity still needs artist/album rankings, personality and remaining Android sections.
-
-Desktop Spotify import now stores matcher results per account and track URI in library schema 3. The original TrackMatcher supplies candidates. A review dialog applies confirmed recordings to the current import; skipped candidates stay available on later imports. Saved decisions survive restart, and missing tracks become eligible for lookup after seven days. Seven desktop JDBC/import tests passed, including candidate validation, account isolation and retry. Live OAuth and matching still need an authorized Spotify account. Next: adapt SpotifyPlaylists.refreshOne and its snapshot-based refresh to a stable account-scoped desktop playlist ID, retain explicit copy imports, and test deletion, reordering and offline recovery.
+Use [HANDOFF](HANDOFF.md) for current work, [FEATURE-PARITY](FEATURE-PARITY.md) for remaining requirements and [VALIDATION](VALIDATION.md) for test evidence. Git history retains historical package-stage reports.
