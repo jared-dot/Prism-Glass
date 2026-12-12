@@ -68,13 +68,21 @@ internal class DesktopKaraokeController(private val worker:DesktopKaraoke,privat
         cancel();val g=++generation;mutable.value=Ui(key,true,stage="Preparing Sing",level=mutable.value.level)
         task=scope.launch{
             try{
-                val pair=worker.prepare(key){stage,progress->if(g==generation)mutable.value=mutable.value.copy(stage=stage,progress=progress.coerceIn(0f,1f))}
+                var activated=false
+                val pair=worker.prepare(key,onPrefix={ prefix -> withContext(Dispatchers.Main){
+                    val current=player.state.value
+                    val need=(current.position*com.prism.desktop.audio.FfmpegDecoder.RATE).toLong()+com.prism.desktop.audio.FfmpegDecoder.RATE
+                    if(!activated&&g==generation&&current.path==key&&prefix.available.get()>=minOf(need,prefix.frames)){
+                        activated=player.enableKaraoke(prefix,mutable.value.level)
+                        if(activated&&g==generation)mutable.value=mutable.value.copy(enabled=true)
+                    }
+                }}){stage,progress->if(g==generation)mutable.value=mutable.value.copy(stage=stage,progress=progress.coerceIn(0f,1f))}
                 ensureActive()
-                if(g==generation&&player.enableKaraoke(pair,mutable.value.level))mutable.value=mutable.value.copy(busy=false,enabled=true,stage="Neural karaoke active",progress=1f)
+                if(g==generation&&(activated||player.enableKaraoke(pair,mutable.value.level)))mutable.value=mutable.value.copy(busy=false,enabled=true,stage="Neural karaoke active",progress=1f)
                 else if(g==generation)mutable.value=mutable.value.copy(busy=false,stage="Track changed; stems cached")
             }catch(e:CancellationException){if(g==generation)mutable.value=mutable.value.copy(busy=false,stage="Cancelled");throw e}
-            catch(e:Exception){if(g==generation)mutable.value=mutable.value.copy(busy=false,stage="Neural separation unavailable (${e.javaClass.simpleName})")}
-            catch(e:LinkageError){if(g==generation)mutable.value=mutable.value.copy(busy=false,stage="ONNX native runtime could not load")}
+            catch(e:Exception){if(g==generation){player.disableKaraoke();mutable.value=mutable.value.copy(busy=false,enabled=false,stage="Neural separation unavailable (${e.javaClass.simpleName})")}}
+            catch(e:LinkageError){if(g==generation){player.disableKaraoke();mutable.value=mutable.value.copy(busy=false,enabled=false,stage="ONNX native runtime could not load")}}
         }
     }
     fun level(value:Float){val level=value.coerceIn(0f,1f);mutable.value=mutable.value.copy(level=level);player.karaokeLevel(level)}
@@ -85,12 +93,12 @@ internal class DesktopKaraokeController(private val worker:DesktopKaraoke,privat
     if(key==null)return
     val state by controller.state.collectAsState()
     Text("Sing · Neural karaoke",style=MaterialTheme.typography.titleMedium)
-    Text("Separate vocals using Prism's original Spleeter model. First preparation downloads the verified model and prepares this track; playback continues while it works.",style=MaterialTheme.typography.bodySmall)
+    Text("Separate vocals using Prism's original Spleeter model. First preparation caches the exact decoded mix. Vocals become available progressively; unready portions stay dry.",style=MaterialTheme.typography.bodySmall)
     if(state.busy){Row(verticalAlignment=Alignment.CenterVertically){LinearProgressIndicator(progress={state.progress},modifier=Modifier.weight(1f));TextButton(onClick=controller::cancel){Text("Cancel")}}}
     else if(state.enabled&&state.key==key)TextButton(onClick=controller::cancel){Text("Turn Sing off")}
     else Button(onClick={controller.prepare(key)}){Text("Prepare neural karaoke")}
     if(state.stage.isNotBlank())Text(state.stage,style=MaterialTheme.typography.bodySmall)
     if (state.enabled && state.nextStatus.isNotBlank()) Text(state.nextStatus, style = MaterialTheme.typography.bodySmall)
     Text("Vocals ${(state.level*100).toInt()}%")
-    Slider(state.level,controller::level,enabled=!state.busy)
+    Slider(state.level,controller::level,enabled=!state.busy||state.enabled)
 }

@@ -58,7 +58,12 @@ import kotlinx.coroutines.*
             if(result!=null){onLinked(result);status=if(result.link.unresolved==0)"Linked playlist updated" else "${result.link.unresolved} unresolved tracks; last complete playlist retained. Select Link again to review."}
             else status="Playlist changed locally during refresh; try again."
         }}},enabled=!busy&&selected!=null){Text("Link playlist / refresh & review")}
-        Text("Linked playlists refresh automatically while signed in. They are read-only locally; import a separate copy to edit.",style=MaterialTheme.typography.bodySmall)
+        TextButton(enabled=!busy,onClick={run{
+            val result=service.linkLikes(::review){status=it}
+            if(result!=null){onLinked(result);status=if(result.link.unresolved==0)"Spotify Liked Songs link refreshed" else "${result.link.unresolved} unresolved likes; previous complete list retained"}
+            else status="Liked Songs link changed locally; try again."
+        }}){Text("Link Liked Songs / refresh & review")}
+        Text("Linked playlists and Liked Songs refresh while signed in. Linked likes are separate from local Favorites; remote removals never remove local favorites. Import a copy to edit.",style=MaterialTheme.typography.bodySmall)
         Button(onClick={run{val result=service.importSelected(selected,likes,recent,top,::review){status=it};onImported(result);status="Imported ${result.matched} matches; ${result.unmatched} unresolved."}},enabled=!busy&&(selected!=null||likes||recent||top)){Text("Import selected music")}
     }else Button(onClick={run{status="Complete sign-in in your browser";service.connect(client);status="Connected"}},enabled=!busy&&SpotifyOAuth.validClientId(client)){Text("Connect in browser")}
     if(busy)Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(Modifier.size(20.dp));TextButton(onClick={job?.cancel()}){Text("Cancel")}}

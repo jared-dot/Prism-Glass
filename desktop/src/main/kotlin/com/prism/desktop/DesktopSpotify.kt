@@ -75,20 +75,38 @@ internal class DesktopSpotify(private val store: SpotifyStore, private val catal
     suspend fun linkSelected(selected: SpotifyPlaylist, review:suspend(List<SpotifyReviewItem>)->Map<String,String>, progress:(String)->Unit):SpotifyLinkResult? = gate.withLock {
         withContext(Dispatchers.IO) { refreshLink(selected.id, true, review, progress) }
     }
+    // Reserved local mirror identifier; cannot be confused with a Spotify base62 playlist ID.
+    private val likesId="__liked_tracks__"
+    suspend fun linkLikes(review:suspend(List<SpotifyReviewItem>)->Map<String,String>,progress:(String)->Unit):SpotifyLinkResult?=gate.withLock {
+        withContext(Dispatchers.IO){refreshLink(likesId,true,review,progress)}
+    }
     private suspend fun refreshLink(id:String, explicit:Boolean, review:suspend(List<SpotifyReviewItem>)->Map<String,String>, progress:(String)->Unit):SpotifyLinkResult? {
         check(store.connected)
         val account=requireNotNull(store.userId)
         val before=desktopLibrary.spotifyLinks().firstOrNull { it.account==account && it.spotifyId==id }
         if(!explicit && (before==null || before.deleted)) return null
-        val snapshot=library.requirePlaylistSnapshot(id)
-        require(snapshot.first.isNotBlank())
-        val title=snapshot.second?.takeIf{it.isNotBlank()} ?: before?.title ?: "Spotify playlist"
-        val tracks=if(before!=null && !before.deleted && before.snapshot==snapshot.first) before.sourceTracks else {
-            progress("Reading Spotify playlist")
-            val items=library.completePlaylistItems(id,100)
-            require(library.requirePlaylistSnapshot(id).first==snapshot.first) { "Spotify playlist changed during refresh" }
-            items
+        val snapshot:Pair<String,String?>
+        val tracks:List<SpotifyTrack>
+        if(id==likesId){
+            progress("Reading complete Spotify liked songs")
+            val first=library.completeSavedTracks(100)
+            val again=library.completeSavedTracks(100)
+            require(first.map{it.track.uri to it.addedAt}==again.map{it.track.uri to it.addedAt}){"Spotify likes changed during refresh"}
+            val digest=java.security.MessageDigest.getInstance("SHA-256")
+            again.forEach{digest.update((it.track.uri+"|"+it.addedAt+"\n").toByteArray(Charsets.UTF_8))}
+            snapshot="likes:"+digest.digest().joinToString(""){"%02x".format(it)} to "Spotify Liked Songs"
+            tracks=again.map{it.track}
+        }else{
+            snapshot=library.requirePlaylistSnapshot(id)
+            require(snapshot.first.isNotBlank())
+            tracks=if(before!=null&&!before.deleted&&before.snapshot==snapshot.first)before.sourceTracks else {
+                progress("Reading Spotify playlist")
+                val items=library.completePlaylistItems(id,100)
+                require(library.requirePlaylistSnapshot(id).first==snapshot.first){"Spotify playlist changed during refresh"}
+                items
+            }
         }
+        val title=snapshot.second?.takeIf{it.isNotBlank()}?:before?.title?:"Spotify playlist"
         val matcher=TrackMatcher { q -> catalog.music.search(q,SearchFilter.SONGS).items.filterIsInstance<SongItem>().map{it.song} }
         val unique=tracks.distinctBy{it.uri}
         val saved=desktopLibrary.spotifyMatches(account,unique.map{it.uri})
@@ -107,7 +125,7 @@ internal class DesktopSpotify(private val store: SpotifyStore, private val catal
         val account=store.userId ?: return@withContext null
         if(!store.connected || System.currentTimeMillis()<retryAfter) return@withContext null
         val now=System.currentTimeMillis()
-        val link=desktopLibrary.spotifyLinks().firstOrNull { it.account==account && !it.deleted && (localId==null || it.localId==localId) && now-maxOf(it.checkedAt,lastAttempt[it.localId]?:0L)>=15*60_000L } ?: return@withContext null
+        val link=desktopLibrary.spotifyLinks().firstOrNull { it.account==account && !it.deleted && (localId==null || it.localId==localId) && now-maxOf(it.checkedAt,lastAttempt[it.localId]?:0L)>=(if(it.spotifyId==likesId)2*60*60_000L else 15*60_000L) } ?: return@withContext null
         lastAttempt[link.localId]=now
         try { refreshLink(link.spotifyId,false,{emptyMap()},{}) }
         catch(e:CancellationException){throw e}

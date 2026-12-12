@@ -166,6 +166,22 @@ object SpotifyParse {
         return SpotifyPage(list,next,total)
     }
 
+    /** Strict read for reconciliation; malformed rows are not interpreted as remote deletion. */
+    fun completeSavedTracksPage(body:String):SpotifyPage<SavedTrack> {
+        val root=obj(body)
+        val items=root["items"] as? JsonArray ?: error("Spotify saved tracks missing")
+        val total=root["total"]?.jsonPrimitive?.intOrNull?.takeIf{it>=0}?:error("Spotify saved-track total missing")
+        require(root.containsKey("next")){"Spotify pagination metadata missing"}
+        val next=root["next"]?.jsonPrimitive?.contentOrNull
+        val list=items.map{row->
+            val entry=row as? JsonObject?:error("Invalid Spotify saved-track entry")
+            val track=track(entry["track"]?:entry["item"])?:error("Invalid saved recording")
+            val added=time(entry.str("added_at"));require(added>0){"Invalid saved-track timestamp"}
+            SavedTrack(track,added)
+        }
+        return SpotifyPage(list,next,total)
+    }
+
     fun savedTracks(body: String): SpotifyPage<SavedTrack> {
         val o = obj(body)
         val list = o.arr("items").mapNotNull { e ->

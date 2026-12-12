@@ -9,9 +9,8 @@ import androidx.compose.ui.unit.dp
 import com.prism.music.playback.DjFlow
 import kotlinx.coroutines.*
 
-@Composable internal fun DesktopMixControls(store:DesktopStore,player:DesktopPlayerConnection,analysis:DesktopMusicAnalysis,state:DesktopPlayerConnection.State) {
+@Composable internal fun DesktopMixControls(store:DesktopStore,player:DesktopPlayerConnection,analysis:DesktopMusicAnalysis,state:DesktopPlayerConnection.State,flow:DjFlow,onFlow:(DjFlow)->Unit) {
     val scope=rememberCoroutineScope()
-    var flow by remember { mutableStateOf(runCatching{DjFlow.valueOf(store.get("djFlow","STEADY"))}.getOrDefault(DjFlow.STEADY)) }
     var task by remember { mutableStateOf<Job?>(null) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
@@ -40,7 +39,7 @@ import kotlinx.coroutines.*
     current?.let { scan -> Text(listOfNotNull(scan.tempo?.takeIf{it.steady}?.let{"%.1f BPM".format(it.bpm)},scan.key?.takeIf{it.sure}?.let{"${it.name} (${it.camelot})"},scan.lufs?.let{"%.1f LUFS".format(it)}).joinToString(" · ").ifBlank{"No confident tempo or key"}) }
     TextButton(enabled=!busy && key!=null,onClick={run(false)}){Text("Analyze current track")}
     var choose by remember { mutableStateOf(false) }
-    Box { TextButton(enabled=!busy,onClick={choose=true}){Text("DJ energy: ${flow.label}")};DropdownMenu(choose,{choose=false}){DjFlow.entries.forEach{f->DropdownMenuItem(text={Text(f.label)},onClick={flow=f;store.set("djFlow",f.name);choose=false})}} }
+    Box { TextButton(enabled=!busy,onClick={choose=true}){Text("DJ energy: ${flow.label}")};DropdownMenu(choose,{choose=false}){DjFlow.entries.forEach{f->DropdownMenuItem(text={Text(f.label)},onClick={onFlow(f);choose=false})}} }
     TextButton(enabled=!busy&&state.index>=0&&state.queue.size>state.index+2,onClick={run(true)}){Text("Analyze & order next 12 tracks")}
     if(busy)Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(Modifier.size(20.dp));TextButton(onClick={task?.cancel()}){Text("Cancel")}}
     if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodySmall)

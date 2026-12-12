@@ -80,6 +80,23 @@ class ApiLibrary(private val api: SpotifyApi) : SpotifyLibrary {
     override suspend fun playlistSnapshot(id: String): Pair<String, String?>? =
         runCatching { requirePlaylistSnapshot(id) }.getOrNull()
 
+    /** Complete, bounded enumeration. No snapshot token exists for likes, so callers compare two complete reads. */
+    suspend fun completeSavedTracks(maxPages:Int):List<SavedTrack>{
+        require(maxPages>0)
+        var page=SpotifyParse.completeSavedTracksPage(api.get("/me/tracks",mapOf("limit" to "50")))
+        val total=page.total
+        val out=ArrayList<SavedTrack>();val visited=HashSet<String>();var pages=0
+        while(true){
+            require(page.total==total&&++pages<=maxPages){"Spotify liked songs changed while reading"}
+            out+=page.items;require(out.size<=total)
+            val next=page.next?:break
+            require(page.items.isNotEmpty()&&visited.add(next)&&pages<maxPages){"Incomplete Spotify liked songs"}
+            page=SpotifyParse.completeSavedTracksPage(api.next(next))
+        }
+        require(out.size==total&&out.map{it.track.uri}.distinct().size==total){"Incomplete or duplicate Spotify liked songs"}
+        return out
+    }
+
     override suspend fun savedTracks(max: Int): List<SavedTrack> {
         val out = ArrayList<SavedTrack>()
         var page = SpotifyParse.savedTracks(api.get("/me/tracks", mapOf("limit" to "50")))

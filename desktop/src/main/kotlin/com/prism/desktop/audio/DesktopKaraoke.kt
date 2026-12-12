@@ -21,6 +21,7 @@ import java.security.MessageDigest
 import java.util.Properties
 import java.util.zip.ZipFile
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -82,36 +83,61 @@ internal class DesktopSingModels(private val root:File) {
 /** A song's exact decoded mix and its aligned vocal PCM, prepared from the same decoder instance.
  * Using the cached mix while Sing is enabled avoids assuming that a later remote decode aligns.
  */
-internal data class DesktopStemPair(val key:String,val folder:File,val frames:Long,val title:String?,val artist:String?) {
+internal data class DesktopStemPair(val key:String,val folder:File,val frames:Long,val title:String?,val artist:String?,val available:AtomicLong=AtomicLong(frames)) {
     fun open(start:Double,level:Float):DesktopStemReader=DesktopStemReader(this,start,level)
 }
-internal class DesktopStemReader(pair:DesktopStemPair,start:Double,level:Float):AutoCloseable {
+internal class DesktopStemReader(private val pair:DesktopStemPair,start:Double,level:Float):AutoCloseable {
     private val mix=RandomAccessFile(File(pair.folder,"mix.f32"),"r")
     private val stems=try{requireNotNull(StemStore(pair.folder).reader("voice"))}catch(t:Throwable){mix.close();throw t}
     private val total=pair.frames
     private var at=(start*FfmpegDecoder.RATE).roundToLong().coerceIn(0,total)
-    private val blend=DesktopStemMix(FfmpegDecoder.RATE,level)
+    private val blend=DesktopStemMix(FfmpegDecoder.RATE,if(pair.available.get()>=pair.frames)level else 1f)
     private var bytes=ByteArray(0)
     private var voice=FloatArray(0)
     val duration=total.toDouble()/FfmpegDecoder.RATE
-    init {try{require(stems.meta.complete&&stems.meta.rate==FfmpegDecoder.RATE&&stems.meta.totalFrames==total&&mix.length()==total*8);mix.seek(at*8)}catch(t:Throwable){close();throw t}}
+    init {try{require(stems.meta.rate==FfmpegDecoder.RATE&&stems.meta.totalFrames==total&&mix.length()==total*8);mix.seek(at*8)}catch(t:Throwable){close();throw t}}
     fun read(out:FloatArray,level:Float):Int {
         val frames=minOf(total-at,out.size.toLong()/2).toInt();if(frames<=0)return 0
         val n=frames*8;if(bytes.size<n)bytes=ByteArray(n);if(voice.size<frames*2)voice=FloatArray(frames*2)
         mix.readFully(bytes,0,n)
         ByteBuffer.wrap(bytes,0,n).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(out,0,frames*2)
-        check(stems.read(at,frames,voice)==frames){"Incomplete vocal cache"}
-        blend.apply(out,voice,frames,level);at+=frames;return frames
+        val published=pair.available.get().coerceIn(0,total)
+        val available=(published-at).coerceAtLeast(0L)
+        val wanted=minOf(frames.toLong(),available).toInt()
+        val valid=if(wanted>0)stems.read(at,wanted,voice) else 0
+        // Missing or not-yet-published vocals never stall or replace the original music.
+        val horizon=if(valid!=wanted)valid.toLong() else if(published>=total)Long.MAX_VALUE else available
+        blend.applyAvailable(out,voice,frames,valid,horizon,level);at+=frames;return frames
     }
     override fun close(){try{stems.close()}finally{mix.close()}}
 }
 
 /** Original two-network separation plus original sinc resampler and original StemStore. No GPU assumption.
- * Entirely off the UI/audio producer threads. A completed pair is published atomically, cancellation removes partials.
+ * Entirely off the UI/audio producer threads. Publish exact decoded mix first, then committed vocal prefixes.
+ * Complete metadata is published last; incomplete pairs are never returned from the persistent cache.
  */
 internal class DesktopKaraoke(private val root:File,private val catalog:DesktopCatalog) {
     private val gate=Mutex()
     private val models=DesktopSingModels(File(root,"models"))
+    // Once handed to playback, a directory may be retained by the native preloader or an open reader.
+    // Conservatively protect every published pair for this process; the next process can evict it.
+    private val sessionPairs=HashSet<File>()
+    private val budget=3L*1024*1024*1024
+    private fun pairDirs(dir:File)=dir.listFiles()?.filter{it.isDirectory && !Files.isSymbolicLink(it.toPath()) && it.name.matches(Regex("[0-9a-f]{64}(?:-[0-9a-fA-F-]+)?"))}.orEmpty()
+    private fun bytes(folder:File):Long=Files.walk(folder.toPath()).use { paths ->
+        paths.filter{Files.isRegularFile(it,java.nio.file.LinkOption.NOFOLLOW_LINKS)}.mapToLong{Files.size(it)}.sum()
+    }
+    private fun reserve(dir:File,need:Long){
+        var used=pairDirs(dir).sumOf(::bytes)
+        for(folder in pairDirs(dir).sortedBy{it.lastModified()}){
+            if(used+need<=budget)break
+            if(folder in sessionPairs)continue
+            // Refuse unexpected symbolic links instead of traversing a user-created junction/symlink.
+            if(Files.walk(folder.toPath()).use{paths->paths.anyMatch{Files.isSymbolicLink(it)}})continue
+            val n=bytes(folder);if(folder.deleteRecursively())used-=n
+        }
+        require(used+need<=budget){"Sing cache is full; restart Prism to release protected cached pairs"}
+    }
     private fun identifier(key:String):String {
         val local=File(key)
         val identity=if(DesktopCatalog.isOnline(key))key else "$key|${local.length()}|${local.lastModified()}"
@@ -124,64 +150,99 @@ internal class DesktopKaraoke(private val root:File,private val catalog:DesktopC
         val tags=Properties().apply{File(folder,"track.properties").inputStream().use{load(it)}}
         folder.setLastModified(System.currentTimeMillis());DesktopStemPair(key,folder,meta.totalFrames,tags.getProperty("title"),tags.getProperty("artist"))
     }.getOrNull()
-    suspend fun prepare(key:String,progress:(String,Float)->Unit):DesktopStemPair=gate.withLock {withContext(Dispatchers.IO){
+    suspend fun prepare(key:String,onPrefix:(suspend (DesktopStemPair)->Unit)?=null,progress:(String,Float)->Unit):DesktopStemPair=gate.withLock {withContext(Dispatchers.IO){
         val dir=File(root,"pairs");check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
-        val destination=File(dir,identifier(key))
-        cached(key,destination)?.let{return@withContext it}
+        val id=identifier(key)
+        pairDirs(dir).filter{it.name==id||it.name.startsWith("$id-")}.sortedByDescending{it.lastModified()}.firstNotNullOfOrNull{cached(key,it)}?.let{
+            sessionPairs+=it.folder;return@withContext it
+        }
+        require(catalog.song(key)?.let{!it.isLive&&!it.isEpisode}!=false){"Sing requires a finite music track"}
         val files=models.prepare(progress)
-        progress("Starting neural separation (CPU)",0f)
         val source=if(DesktopCatalog.isOnline(key))catalog.resolve(key)else File(key).also{require(it.isFile)}.absolutePath
-        val part=Files.createTempDirectory(dir.toPath(),"partial-").toFile()
-        var frames=0L;var vocalFrames=0L
+        val part=File(dir,"$id-${java.util.UUID.randomUUID()}")
+        var published=false;var frames=0L;var vocalFrames=0L
+        val maxFrames=FfmpegDecoder.RATE*60L*45
         try {
-            val env=OrtEnvironment.getEnvironment()
-            // Disable telemetry when supported by this ONNX Java runtime; never log a source URL.
-            runCatching{env.javaClass.methods.firstOrNull{it.name=="setTelemetry"&&it.parameterCount==1}?.invoke(env,false)}
-            fun options()=OrtSession.SessionOptions().apply{setIntraOpNumThreads(minOf(4,Runtime.getRuntime().availableProcessors()).coerceAtLeast(1));setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)}
-            val store=StemStore(part)
+            var title:String?=null;var artist:String?=null
+            progress("Preparing aligned audio",0f)
             FfmpegDecoder(source).use { decoder ->
                 val estimated=(decoder.duration*FfmpegDecoder.RATE).roundToLong().coerceAtLeast(0)
-                // Explicit safety bound; do not consume unlimited disk for a live/unknown stream.
-                val maxFrames=FfmpegDecoder.RATE*60L*45
                 require(estimated<=maxFrames){"Track exceeds the 45-minute neural cache limit"}
-                require(part.usableSpace>maxOf(64L*1024*1024,estimated*12+16L*1024*1024)){"Not enough disk space for stems"}
-                Properties().apply{decoder.title?.let{setProperty("title",it)};decoder.artist?.let{setProperty("artist",it)}}.also{tags->File(part,"track.properties").outputStream().use{tags.store(it,null)}}
-                options().use{vopt->env.createSession(files[0].absolutePath,vopt).use{vocals->
-                    options().use{aopt->env.createSession(files[1].absolutePath,aopt).use{backing->
-                        val separator=Spleeter(env,vocals,backing)
-                        val toModel=Resampler(2,FfmpegDecoder.RATE,Spleeter.RATE)
-                        val fromModel=Resampler(2,Spleeter.RATE,FfmpegDecoder.RATE)
-                        val pcm=FloatArray(FfmpegDecoder.MAX_FRAMES*2)
-                        val rawBytes=ByteBuffer.allocate(pcm.size*4).order(ByteOrder.LITTLE_ENDIAN)
-                        File(part,"mix.f32").outputStream().buffered().use{mixOut->store.pcm("voice").outputStream().buffered().use{vocalOut->
-                            fun writeVoice(v:FloatArray){
-                                require(v.size%2==0)
-                                val data=ByteBuffer.allocate(v.size*2).order(ByteOrder.LITTLE_ENDIAN)
-                                v.forEach{sample->require(sample.isFinite());data.putShort((sample.coerceIn(-1f,32767f/32768f)*32768).roundToInt().toShort())}
-                                vocalOut.write(data.array());vocalFrames+=v.size/2
+                // Admit the worst case when duration is unknown; reject rather than evict a live pair.
+                val admitted=if(estimated>0)minOf(maxFrames,estimated+FfmpegDecoder.RATE*5L)else maxFrames
+                reserve(dir,admitted*12+16L*1024*1024)
+                check(part.mkdirs());require(part.usableSpace>admitted*12+32L*1024*1024){"Not enough disk space for stems"}
+                title=decoder.title;artist=decoder.artist
+                val pcm=FloatArray(FfmpegDecoder.MAX_FRAMES*2)
+                val raw=ByteBuffer.allocate(pcm.size*4).order(ByteOrder.LITTLE_ENDIAN)
+                File(part,"mix.f32").outputStream().buffered().use{mixOut->
+                    while(true){
+                        currentCoroutineContext().ensureActive();val n=decoder.read(pcm);if(n==0)break
+                        frames+=n;require(frames<=admitted){"Track exceeded admitted cache size"};require(part.usableSpace>32L*1024*1024)
+                        raw.clear();raw.asFloatBuffer().put(pcm,0,n*2);mixOut.write(raw.array(),0,n*8)
+                        progress("Preparing aligned audio",if(estimated>0)(frames.toFloat()/estimated).coerceIn(0f,.99f)else 0f)
+                    }
+                }
+            }
+            require(frames>0&&File(part,"mix.f32").length()==frames*8)
+            // Local file identity must remain the same while decoding.
+            require(identifier(key)==id){"Audio source changed while preparing stems"}
+            Properties().apply{title?.let{setProperty("title",it)};artist?.let{setProperty("artist",it)}}.also{tags->File(part,"track.properties").outputStream().use{tags.store(it,null)}}
+            val store=StemStore(part)
+            store.pcm("voice").createNewFile()
+            store.writeMeta("voice",StemStore.Meta(FfmpegDecoder.RATE,frames,method="FULL"))
+            val pair=DesktopStemPair(key,part,frames,title,artist,AtomicLong(0))
+            val env=OrtEnvironment.getEnvironment()
+            runCatching{env.javaClass.methods.firstOrNull{it.name=="setTelemetry"&&it.parameterCount==1}?.invoke(env,false)}
+            fun options()=OrtSession.SessionOptions().apply{setIntraOpNumThreads(minOf(4,Runtime.getRuntime().availableProcessors()).coerceAtLeast(1));setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)}
+            progress("Separating vocals (CPU)",0f)
+            options().use{vopt->env.createSession(files[0].absolutePath,vopt).use{vocals->
+                options().use{aopt->env.createSession(files[1].absolutePath,aopt).use{backing->
+                    val separator=Spleeter(env,vocals,backing)
+                    val toModel=Resampler(2,FfmpegDecoder.RATE,Spleeter.RATE)
+                    val fromModel=Resampler(2,Spleeter.RATE,FfmpegDecoder.RATE)
+                    val pcm=FloatArray(FfmpegDecoder.MAX_FRAMES*2)
+                    val raw=ByteArray(pcm.size*4)
+                    File(part,"mix.f32").inputStream().buffered().use{mixIn->store.pcm("voice").outputStream().buffered().use{vocalOut->
+                        suspend fun writeVoice(v:FloatArray){
+                            require(v.size%2==0)
+                            if(v.isEmpty())return
+                            val data=ByteBuffer.allocate(v.size*2).order(ByteOrder.LITTLE_ENDIAN)
+                            v.forEach{sample->require(sample.isFinite());data.putShort((sample.coerceIn(-1f,32767f/32768f)*32768).roundToInt().toShort())}
+                            vocalOut.write(data.array());vocalOut.flush();vocalFrames+=v.size/2
+                            pair.available.set(vocalFrames.coerceAtMost(frames))
+                            if(onPrefix!=null){
+                                if(!published){published=true;sessionPairs+=part}
+                                onPrefix(pair)
                             }
-                            while(true){
-                                currentCoroutineContext().ensureActive();val n=decoder.read(pcm);if(n==0)break
-                                frames+=n;require(frames<=maxFrames);require(part.usableSpace>32L*1024*1024)
-                                rawBytes.clear();rawBytes.asFloatBuffer().put(pcm,0,n*2);mixOut.write(rawBytes.array(),0,n*8)
-                                writeVoice(fromModel.push(separator.feed(toModel.push(pcm.copyOf(n*2)))))
-                                progress("Separating vocals",if(estimated>0)(frames.toFloat()/estimated).coerceIn(0f,.99f)else 0f)
-                            }
-                            writeVoice(fromModel.push(separator.feed(toModel.finish())))
-                            writeVoice(fromModel.push(separator.finish()));writeVoice(fromModel.finish())
-                        }}
+                            progress("Separating vocals (CPU)",(vocalFrames.toFloat()/frames).coerceIn(0f,.99f))
+                        }
+                        var readFrames=0L
+                        while(readFrames<frames){
+                            currentCoroutineContext().ensureActive();val n=minOf(FfmpegDecoder.MAX_FRAMES.toLong(),frames-readFrames).toInt()
+                            val count=n*8;var offset=0
+                            while(offset<count){val got=mixIn.read(raw,offset,count-offset);check(got>0);offset+=got}
+                            ByteBuffer.wrap(raw,0,count).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(pcm,0,n*2)
+                            readFrames+=n
+                            writeVoice(fromModel.push(separator.feed(toModel.push(pcm.copyOf(n*2)))))
+                        }
+                        writeVoice(fromModel.push(separator.feed(toModel.finish())))
+                        writeVoice(fromModel.push(separator.finish()));writeVoice(fromModel.finish())
                     }}
                 }}
-            }
+            }}
             currentCoroutineContext().ensureActive()
-            require(frames>0&&kotlin.math.abs(frames-vocalFrames)<=4L){"Stem alignment length mismatch"}
-            // Rational resampling can differ by a frame at the end. Do not shift the timeline.
+            require(kotlin.math.abs(frames-vocalFrames)<=4L){"Stem alignment length mismatch"}
+            // Only the end is padded/truncated; never move existing published frames.
             RandomAccessFile(store.pcm("voice"),"rw").use{it.setLength(frames*4)}
-            store.writeMeta("voice",StemStore.Meta(FfmpegDecoder.RATE,frames,complete=true,method="FULL"))
-            if(destination.exists())check(destination.deleteRecursively())
-            try{Files.move(part.toPath(),destination.toPath(),StandardCopyOption.ATOMIC_MOVE)}catch(_:java.nio.file.AtomicMoveNotSupportedException){Files.move(part.toPath(),destination.toPath())}
+            val marker=File(store.dir,"voice.json")
+            val temp=File(store.dir,"voice.complete.tmp")
+            val complete=StemStore.Meta(FfmpegDecoder.RATE,frames,complete=true,method="FULL")
+            temp.writeText(kotlinx.serialization.json.Json.encodeToString(StemStore.Meta.serializer(),complete))
+            try{Files.move(temp.toPath(),marker.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE)}catch(_:java.nio.file.AtomicMoveNotSupportedException){Files.move(temp.toPath(),marker.toPath(),StandardCopyOption.REPLACE_EXISTING)}
+            pair.available.set(frames);sessionPairs+=part;published=true;part.setLastModified(System.currentTimeMillis())
             progress("Neural stems ready",1f)
-            requireNotNull(cached(key,destination))
-        }finally{if(part.exists())part.deleteRecursively()}
+            pair
+        }finally{if(!published&&part.exists())part.deleteRecursively()}
     }}
 }

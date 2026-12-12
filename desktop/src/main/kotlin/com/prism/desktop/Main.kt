@@ -77,7 +77,7 @@ import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.math.roundToInt
 
-private val mediaExtensions=setOf("mp3","wav","aif","aiff","m4a","mp4","aac","flac","ogg","opus","webm","wma")
+private val mediaExtensions=setOf("mp3","wav","aif","aiff","m4a","mp4","aac","flac","ogg","opus","webm","wma","mkv","mov","avi","m4v")
 private val appearanceKeys=setOf("theme_mode","glass_kind","glass_blur","glass_frost","glass_wash","glass_highlights","glass_shadow","reduce_motion")
 private val accent=Color(0xFFFA4166)
 private data class DesktopAppearance(val dark:Boolean,val clear:Boolean,val blur:Float,val tint:Float,val wash:Float,val highlight:Float,val shadow:Float,val reduced:Boolean)
@@ -135,7 +135,7 @@ fun main() {
             LaunchedEffect(tray) {
                 playback.state.collect { state -> tray.update(state.title, state.artist, state.playing, state.path != null) }
             }
-            DesktopApp(store,catalog,playback,page,{page=it},openFiles,window,trayReady,closeToTray) {
+            DesktopApp(store,catalog,playback,page,{page=it},openFiles,window,trayReady,closeToTray,visible && !windowState.isMinimized) {
                 closeToTray = it
                 store.set("closeToTray", it.toString())
             }
@@ -143,7 +143,7 @@ fun main() {
     }
 }
 
-@Composable private fun DesktopApp(store:DesktopStore,catalog:DesktopCatalog,player:DesktopPlayerConnection,page:Page,onPage:(Page)->Unit,openFiles:Int,owner:java.awt.Window,trayReady:Boolean,closeToTray:Boolean,onCloseToTray:(Boolean)->Unit) {
+@Composable private fun DesktopApp(store:DesktopStore,catalog:DesktopCatalog,player:DesktopPlayerConnection,page:Page,onPage:(Page)->Unit,openFiles:Int,owner:java.awt.Window,trayReady:Boolean,closeToTray:Boolean,windowVisible:Boolean,onCloseToTray:(Boolean)->Unit) {
     val catalogSessions=remember { CatalogRoot.entries.associateWith { CatalogueSession(it) } }
     val catalogStateHolder=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val scope=rememberCoroutineScope(); val desktopLibrary=remember(store){DesktopLibrary(store)}; val backup=remember(store,catalog){DesktopBackup(store,catalog,desktopLibrary)}; var playlists by remember {mutableStateOf<List<DesktopPlaylist>>(emptyList())}; var downloads by remember {mutableStateOf(catalog.downloaded())};var downloading by remember {mutableStateOf(false)}; var activePlaylist by remember {mutableStateOf<String?>(null)}; val systemDark=isSystemInDarkTheme(); val state by player.state.collectAsState()
@@ -297,9 +297,9 @@ fun main() {
     var prepareNextSing by remember { mutableStateOf(store.flag("singPrepareNext", false)) }
     val nextSingKey = state.queue.getOrNull(state.index + 1) ?: state.queue.firstOrNull()?.takeIf { repeat }
     LaunchedEffect(state.path) { sing.trackChanged(state.path) }
-    LaunchedEffect(prepareNextSing, singState.enabled, singState.key, state.path, nextSingKey) {
+    LaunchedEffect(prepareNextSing, singState.enabled, singState.busy, singState.key, state.path, nextSingKey) {
         val current = state.path
-        if (prepareNextSing && singState.enabled && singState.key == current && current != null && nextSingKey != null)
+        if (prepareNextSing && singState.enabled && !singState.busy && singState.key == current && current != null && nextSingKey != null)
             sing.prepareNext(current, nextSingKey)
         else if (!prepareNextSing || nextSingKey == null) sing.clearUpcoming()
     }
@@ -323,15 +323,29 @@ fun main() {
         LaunchedEffect(service,accountRevision,activePlaylist){try{activePlaylist?.let{service.autoRefresh(it)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}}
     }
     val musicAnalysis=remember(catalog,desktopLibrary){DesktopMusicAnalysis(catalog,desktopLibrary)}
+    var localVideo by remember(state.path) { mutableStateOf(false) }
     var autoBlend by remember { mutableStateOf(store.flag("autoBlend",false)) }
+    var mixStrength by remember { mutableStateOf(store.number("mixStrength",com.prism.music.playback.MixMoves.DEFAULT_STRENGTH).coerceIn(0f,1f)) }
+    var autoDj by remember { mutableStateOf(store.flag("autoDj",false)) }
+    var djFlow by remember { mutableStateOf(runCatching{com.prism.music.playback.DjFlow.valueOf(store.get("djFlow","STEADY"))}.getOrDefault(com.prism.music.playback.DjFlow.STEADY)) }
+    var djStatus by remember { mutableStateOf("") }
+    LaunchedEffect(mixStrength){player.setMixStrength(mixStrength)}
+    LaunchedEffect(autoDj,repeat,state.path,state.index,djFlow,state.playing){
+        if(!autoDj||repeat||state.index<0||!state.playing){djStatus="";return@LaunchedEffect}
+        val queue=player.state.value.queue;val index=player.state.value.index
+        if(queue.size-index-1>3){djStatus="DJ continuation ready";return@LaunchedEffect}
+        try{
+            djStatus=if(extendDjQueue(catalog,musicAnalysis,player,queue,index,djFlow){djStatus=it})"Related tracks added in DJ order" else "No measured continuation added"
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){djStatus="DJ continuation unavailable"}
+    }
     var autoScanStatus by remember { mutableStateOf("") }
     var renameTag by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(autoBlend){player.setAutoBlend(autoBlend)}
-    LaunchedEffect(state.queue,state.index,autoBlend){
+    LaunchedEffect(autoBlend,autoDj){player.setAutoBlend(autoBlend||autoDj)}
+    LaunchedEffect(state.queue,state.index,autoBlend,autoDj){
         val keys=state.queue.drop(state.index.coerceAtLeast(0)).take(13)
         try {
             player.mixAnalyses(musicAnalysis.cached(keys))
-            if(autoBlend){
+            if(autoBlend||autoDj){
                 for(key in keys.take(2).distinct()){
                     try { musicAnalysis.measure(key){ };player.mixAnalyses(musicAnalysis.cached(keys)) }
                     catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){autoScanStatus="One or more tracks could not be analyzed"}
@@ -386,10 +400,14 @@ fun main() {
                                 com.prism.music.data.prefs.CrossfadeCurve.entries.forEach { curve -> DropdownMenuItem(text={Text(curve.name.replace('_',' '))},onClick={crossfadeCurve=curve;store.set("crossfadeCurve",curve.name);open=false}) }
                             }}
                         }
-                        Row(verticalAlignment=Alignment.CenterVertically){Text("Automatic analyzed blend",Modifier.weight(1f));Switch(autoBlend,{autoBlend=it;store.set("autoBlend",it.toString())})}
+                        Row(verticalAlignment=Alignment.CenterVertically){Text("Automatic Prism Mix",Modifier.weight(1f));Switch(autoBlend,{autoBlend=it;store.set("autoBlend",it.toString())})}
                         Text("Uses Prism's automatic blend placement for compatible, fully analyzed tracks. Tempo ramps and effect moves are not yet supported; other tracks use your normal crossfade.",style=MaterialTheme.typography.bodySmall)
+                        Text("Mix effect strength ${(mixStrength*100).toInt()}%")
+                        Slider(mixStrength,{mixStrength=it},onValueChangeFinished={store.set("mixStrength",mixStrength.toString())})
+                        Row(verticalAlignment=Alignment.CenterVertically){Text("DJ continuation (related music)",Modifier.weight(1f));Switch(autoDj,{autoDj=it;store.set("autoDj",it.toString())})}
+                        if(djStatus.isNotBlank())Text(djStatus,style=MaterialTheme.typography.bodySmall)
                         if(autoScanStatus.isNotBlank())Text(autoScanStatus,style=MaterialTheme.typography.bodySmall)
-                        DesktopMixControls(store,player,musicAnalysis,state)
+                        DesktopMixControls(store,player,musicAnalysis,state,djFlow){djFlow=it;store.set("djFlow",it.name)}
                         Text("Manual gain: ${"%.1f".format(gainDb)} dB");Slider(gainDb,{gainDb=it},valueRange=-24f..20f,onValueChangeFinished={store.set("pcmGainDb",gainDb.toString())})
                         Text("Spatial audio: ${(spatialAmount*100).toInt()}%");Slider(spatialAmount,{spatialAmount=it},onValueChangeFinished={store.set("pcmSpatial",spatialAmount.toString())})
                         Text(eqProfile?.name?:"No headphone correction")
@@ -686,6 +704,7 @@ fun main() {
                                         Column(Modifier.weight(1f)) {
                                             Text(state.title.ifBlank{"Nothing playing"},fontSize=23.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
                                             Text(state.error?:if(state.buffering)"Buffering…" else state.artist,color=playerSecondary,fontSize=15.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                            state.mixMove?.let{Text("Last Mix: ${it.replace('_',' ')}",fontSize=11.sp,color=playerSecondary)}
                                         }
                                         DesktopControl(if(state.path?.let{it in favorites}==true)"♥" else "♡","Favorite",{state.path?.let(::toggleFavorite)},state.path!=null)
                                         Box {
@@ -693,6 +712,7 @@ fun main() {
                                             DropdownMenu(actions,{actions=false}) {
                                                 DropdownMenuItem(text={Text("Speed, pitch & track actions")},onClick={actions=false;adjustmentsOpen=true},enabled=state.path!=null)
                                                 DropdownMenuItem(text={Text("Audio settings")},onClick={actions=false;immersive=false;onPage(Page.Settings)})
+                                                if(supportsLocalVideo(state.path))DropdownMenuItem(text={Text(if(localVideo)"Show artwork" else "Show local video")},onClick={actions=false;localVideo=!localVideo})
                                             }
                                         }
                                     }
@@ -718,7 +738,8 @@ fun main() {
                             }
                             if(immersiveTarget && visualPlayerWidth>=780f && retainedPanel=="now") {
                                 Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal=24.dp),horizontalArrangement=Arrangement.spacedBy(32.dp),verticalAlignment=Alignment.CenterVertically) {
-                                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center) {Cover(state.art,Modifier.size(minOf(maxWidth,maxHeight,580.dp)))}
+                                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center) {val size=Modifier.size(minOf(maxWidth,maxHeight,580.dp));val key=state.path
+                                        if(localVideo&&windowVisible&&panel=="now"&&key!=null&&supportsLocalVideo(key))DesktopLocalVideo(player,key,size)else Cover(state.art,size)}
                                     playerTransport(Modifier.weight(1f).verticalScroll(rememberScrollState()))
                                 }
                             } else {
@@ -727,12 +748,13 @@ fun main() {
                                         "now" -> BoxWithConstraints(Modifier.fillMaxSize().padding(vertical=12.dp)) {
                                             val artwork=minOf(maxWidth,(maxHeight-100.dp).coerceAtLeast(64.dp),420.dp)
                                             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally){
-                                                Cover(state.art,Modifier.size(artwork))
+                                                val videoKey=state.path
+                                                if(localVideo&&windowVisible&&panel=="now"&&retainedPanel=="now"&&videoKey!=null&&supportsLocalVideo(videoKey))DesktopLocalVideo(player,videoKey,Modifier.size(artwork))else Cover(state.art,Modifier.size(artwork))
                                                 if(!immersiveTarget){
                                                     Spacer(Modifier.height(14.dp));Text(state.title.ifBlank{"Nothing playing"},fontSize=20.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.fillMaxWidth(),maxLines=2,overflow=TextOverflow.Ellipsis)
                                                     Text(state.artist,color=playerSecondary,modifier=Modifier.fillMaxWidth(),maxLines=2,overflow=TextOverflow.Ellipsis)
                                                     state.path?.let { key -> Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                                        DesktopControl(if(key in favorites)"♥" else "♡","Favorite",{toggleFavorite(key)});TextButton(onClick={adjustmentsOpen=true}){Text("Track actions")}
+                                                        DesktopControl(if(key in favorites)"♥" else "♡","Favorite",{toggleFavorite(key)});TextButton(onClick={adjustmentsOpen=true}){Text("Track actions")};if(supportsLocalVideo(key))TextButton(onClick={localVideo=!localVideo}){Text(if(localVideo)"Artwork" else "Video")}
                                                     }}
                                                 }
                                             }
@@ -757,7 +779,7 @@ fun main() {
                         }
                         if(adjustmentsOpen) AlertDialog(onDismissRequest={adjustmentsOpen=false},title={Text("Track actions")},text={Column(Modifier.fillMaxWidth().heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
                             DesktopKaraokeControls(sing,state.path)
-                            DesktopMixControls(store,player,musicAnalysis,state)
+                            DesktopMixControls(store,player,musicAnalysis,state,djFlow){djFlow=it;store.set("djFlow",it.name)}
                             if(state.path!=null){var speedDraft by remember(state.path,state.rate){mutableFloatStateOf(state.rate.toFloat())};var pitchDraft by remember(state.path,state.pitch){mutableFloatStateOf(state.pitch.toFloat())};Text("Playback speed ${"%.2f".format(speedDraft)}×",modifier=Modifier.padding(top=12.dp));Slider(value=speedDraft.coerceIn(.5f,2f),onValueChange={speedDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=.5f..2f);Text("Pitch ${pitchDraft.toInt()} semitones");Slider(value=pitchDraft,onValueChange={pitchDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=-12f..12f,steps=23);TextButton(onClick={saveAdjustment(1.0,0)}){Text("Reset speed and pitch")}; if(state.path?.let(DesktopCatalog::isOnline)==true){ val key=state.path!!; TextButton(enabled=!downloading,onClick={if(key in downloads){deleteDownload(key)}else scope.launch{downloading=true;try{catalog.download(key);downloads=catalog.downloaded();message="Audio saved offline"}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Download unavailable (${e.javaClass.simpleName})"}finally{downloading=false}}}){Text(if(downloading)"Downloading…" else if(key in downloads)"Remove download" else "Download")}}; if(playlists.any{it.smart==null && it.id !in linkedIds}){var choose by remember{mutableStateOf(false)};Box{TextButton(onClick={choose=true}){Text("Add to playlist")};DropdownMenu(choose,{choose=false}){playlists.filter{it.smart==null && it.id !in linkedIds}.forEach { p->DropdownMenuItem(text={Text(p.title)},onClick={state.path?.let{val key=it;mutateLibrary { desktopLibrary.addTrack(p.id,key) }};choose=false})}}}}}
                         }},confirmButton={TextButton(onClick={adjustmentsOpen=false}){Text("Done")}})
 

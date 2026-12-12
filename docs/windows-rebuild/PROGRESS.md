@@ -24,3 +24,7 @@ Use [HANDOFF](HANDOFF.md) for current work, [FEATURE-PARITY](FEATURE-PARITY.md) 
 ## Post-c502ede6 owner update
 
 Source implemented: account-scoped Spotify linked playlist snapshot publication + refresh/review; persisted original audio analysis, original DJ queue sequencing and bounded same-rate automatic blend placement in desktop PCM producer; schema 5/6; measured smart rules and transactional tag rename. Canonical source allowlist expanded to 58 files, redundant desktop algorithm copies removed. Same-version KMP module resolution workaround, expanded Android regression selection. Tests and exact gaps in VALIDATION.md and CODEX-FINAL-VERIFICATION.md. No remote write, build artifact or version bump. Original MASTER-SPEC and workspace retained unchanged.
+
+## Advanced media increment from verified b925c573
+
+Integrated original equal-rate AutoMix moves/effects, frame-clocked desktop FX, opt-in DJ continuation, progressive paired PCM karaoke, local video view and guarded Spotify Liked Songs mirror. No version/schema/dependency changes, no remote commits. Standalone 960,000-sample fixture passed; Kotlin PSI syntax check passed. Full Gradle blocked before compilation by distribution DNS. See VALIDATION and CODEX-FINAL-VERIFICATION. Baseline CI attempt 2 passed both platform regression jobs. New increment remains source-only.

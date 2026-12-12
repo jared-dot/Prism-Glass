@@ -154,7 +154,7 @@ class TransitionFx(private val shiftMs: () -> Long = { 0L }) : DesktopPcmProcess
         if (bytes == 0) return
         val frameBytes = (if (float) 4 else 2) * channels
         val count = bytes / frameBytes
-        val s = script
+        var s = script
         if (s == null && fadeLeft <= 0) {
             replaceOutputBuffer(bytes).put(inputBuffer).flip()
             frames += count
@@ -164,11 +164,12 @@ class TransitionFx(private val shiftMs: () -> Long = { 0L }) : DesktopPcmProcess
         val input = inputBuffer.order(ByteOrder.nativeOrder())
         val out = replaceOutputBuffer(bytes)
         val base = anchorMs + shiftMs()
+        val neutralEnd = s?.takeIf { it.endsNeutral && delayFrames == 0 }?.endMs
         var peakEcho = 0f
         for (f in 0 until count) {
             val ms = base + (frames + f) * 1000.0 / rate
             if (s != null) {
-                if (f % COEFF_EVERY == 0) filtersAt(s, ms)
+                if ((frames + f) % COEFF_EVERY == 0L) filtersAt(s, ms)
                 dry = s.value(FxParam.DRY, ms)
                 send = if (delayFrames > 0) s.value(FxParam.ECHO_SEND, ms) else 0f
                 feedback = if (delayFrames > 0) s.value(FxParam.ECHO_FEEDBACK, ms).coerceIn(0f, MAX_FEEDBACK) else 0f
@@ -206,6 +207,10 @@ class TransitionFx(private val shiftMs: () -> Long = { 0L }) : DesktopPcmProcess
                     input.position(input.position() + rest * frameBytes)
                 }
                 break
+            }
+            // Neutral no-echo scripts release on the same source frame regardless of decoder block size.
+            if (s != null && neutralEnd != null && base + (frames + f + 1) * 1000.0 / rate >= neutralEnd) {
+                s = null; script = null; fadeLeft = fadeLength
             }
         }
         input.position(input.limit())

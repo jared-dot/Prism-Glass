@@ -6,6 +6,10 @@ import com.prism.desktop.audio.TrackPcm
 import com.prism.desktop.audio.DesktopStemPair
 import com.prism.desktop.audio.PcmTail
 import com.prism.desktop.audio.mixCrossfade
+import com.prism.desktop.audio.mixPrismMove
+import com.prism.desktop.audio.MoveFx
+import com.prism.music.playback.Move
+import com.prism.music.playback.MixMoves
 import com.prism.music.data.prefs.CrossfadeCurve
 import com.prism.desktop.audio.sourcePosition
 import com.prism.desktop.audio.DspSettings
@@ -21,7 +25,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
     data class State(val queue: List<String> = emptyList(), val index: Int = -1, val title:String="", val artist:String="",
         val art:ByteArray?=null,val position:Double=0.0,val duration:Double=0.0,val playing:Boolean=false,
         val ready:Boolean=false,val buffering:Boolean=false,val volume:Double=.8,val rate:Double=1.0,val pitch:Int=0,
-        val underruns:Long=0,val error:String?=null,val usingStems:Boolean=false) { val path:String? get()=queue.getOrNull(index) }
+        val underruns:Long=0,val error:String?=null,val usingStems:Boolean=false,val mixMove:String?=null) { val path:String? get()=queue.getOrNull(index) }
     private val mutable=MutableStateFlow(State());val state=mutable.asStateFlow()
     private val worker=Executors.newSingleThreadExecutor { Thread(it,"prism-pcm-worker").apply { isDaemon=true } }
     private val preloader=Executors.newSingleThreadExecutor { Thread(it,"prism-next-track").apply { isDaemon=true } }
@@ -43,7 +47,20 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
     }
     @Volatile private var autoBlend=false
     @Volatile private var measuredTracks:Map<String,DesktopTrackAnalysis> = emptyMap()
-    fun setAutoBlend(enabled:Boolean){ autoBlend=enabled }
+    fun setAutoBlend(enabled:Boolean)=synchronized(lock){
+        if(autoBlend!=enabled){autoBlend=enabled;val s=mutable.value
+            if(schedulingAhead&&s.path!=null)load(s.queue,s.index,s.position,wantPlaying)
+        }
+    }
+    @Volatile private var mixStrength=MixMoves.DEFAULT_STRENGTH
+    fun setMixStrength(value:Float){if(value.isFinite())mixStrength=value.coerceIn(0f,1f)}
+    fun appendDj(expected:List<String>,index:Int,ordered:List<String>):Boolean=synchronized(lock){
+        val s=mutable.value
+        if(closed.get()||schedulingAhead||repeat||s.queue!=expected||s.index!=index||ordered.isEmpty())return@synchronized false
+        val additions=ordered.distinct().filterNot{it in s.queue}.take(12)
+        if(additions.isEmpty())return@synchronized false
+        applyEdit(DesktopQueuePolicy.Edit(s.queue+additions,index));true
+    }
     fun mixAnalyses(values:Map<String,DesktopTrackAnalysis>){measuredTracks=values.toMap()}
     fun reorderDj(expected:List<String>,index:Int,ordered:List<String>):Boolean=synchronized(lock){
         val s=mutable.value
@@ -179,11 +196,11 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
         @Synchronized fun take():TrackPcm? {val result=prepared;prepared=null;abandoned=true;return result}
         fun cancel(){val track=take();runCatching{track?.close()}}
     }
-    private data class ClockSegment(val boundary:Long,val index:Int,val key:String,val start:Double,val rate:Double,val pitch:Int,val duration:Double,val title:String,val artist:String,val usingStems:Boolean)
-    private fun segment(track:TrackPcm,index:Int,boundary:Long,start:Double):ClockSegment {
+    private data class ClockSegment(val boundary:Long,val index:Int,val key:String,val start:Double,val rate:Double,val pitch:Int,val duration:Double,val title:String,val artist:String,val usingStems:Boolean,val mixMove:String?)
+    private fun segment(track:TrackPcm,index:Int,boundary:Long,start:Double,mixMove:String?=null):ClockSegment {
         val song=catalog.song(track.key)
         return ClockSegment(boundary,index,track.key,start,track.rate,track.pitch,track.duration.takeIf{it>0}?:song?.durationSec?.toDouble()?:0.0,
-            song?.title?:track.title?.takeIf(String::isNotBlank)?:catalog.title(track.key),song?.artistText?:track.artist.orEmpty(),track.stems != null)
+            song?.title?:track.title?.takeIf(String::isNotBlank)?:catalog.title(track.key),song?.artistText?:track.artist.orEmpty(),track.stems != null,mixMove)
     }
     private fun runTrack(g:Long,index:Int,key:String,start:Double,rate:Double,pitch:Int){
         var track:TrackPcm?=null;var next:NextTrack?=null
@@ -220,7 +237,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                         playingSegment=upcoming.removeFirst();val seg=playingSegment
                         synchronized(lock){if(current(g)){
                             schedulingAhead=upcoming.isNotEmpty()||boundaryReserved
-                            mutable.value=mutable.value.copy(index=seg.index,title=seg.title,artist=seg.artist,art=null,duration=seg.duration,rate=seg.rate,pitch=seg.pitch,position=seg.start,usingStems=seg.usingStems)
+                            mutable.value=mutable.value.copy(index=seg.index,title=seg.title,artist=seg.artist,art=null,duration=seg.duration,rate=seg.rate,pitch=seg.pitch,position=seg.start,usingStems=seg.usingStems,mixMove=seg.mixMove)
                             requestArtwork(g,seg.key)
                         }}
                     }
@@ -233,6 +250,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                 }}
                 var playingIndex=index
                 var decodedPrefix=0L
+                val recentMoves=ArrayDeque<Move>()
                 try {
                     while(current(g)) {
                         val active=track ?: break
@@ -242,7 +260,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                         var estimated=fullEstimate
                         var tail=PcmTail(if(estimated>overlap*2L)overlap else 0)
                         var decoded=decodedPrefix
-                        var plan:DesktopBlend?=null
+                        var plan:DesktopMovePlan?=null
                         var plannedCandidate:Candidate?=null
                         var attempt=true
                         var lastPlanAnalyses:Map<String,DesktopTrackAnalysis>?=null
@@ -263,9 +281,9 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                             if(attempt && autoBlend && plan==null && tail.frames==0 && candidate!=null && active.rate==1.0 && active.pitch==0 && candidate.rate==1.0 && candidate.pitch==0 && (scans!==lastPlanAnalyses || candidate!=lastPlanCandidate)){
                                 lastPlanAnalyses=scans;lastPlanCandidate=candidate
                                 val a=scans[active.key];val b=scans[candidate.key]
-                                val chosen=if(a!=null&&b!=null)automaticBlend(a,b,active.start,active.duration)else null
-                                if(chosen!=null && chosen.startFrame>=decoded+2L*FfmpegDecoder.RATE){
-                                    next?.cancel();next=null;plan=chosen;plannedCandidate=candidate;overlap=chosen.frames;estimated=chosen.endFrame;tail=PcmTail(overlap)
+                                val chosen=if(a!=null&&b!=null)automaticMove(a,b,active.start,active.duration,recentMoves.toList(),mixStrength)else null
+                                if(chosen!=null && chosen.startFrame-chosen.preRoll>=decoded+2L*FfmpegDecoder.RATE){
+                                    next?.cancel();next=null;plan=chosen;plannedCandidate=candidate;overlap=chosen.frames;estimated=chosen.endFrame;tail=PcmTail(chosen.retainedFrames)
                                 }
                             }
                             if(next==null&&candidate!=null&&(estimated==0L||estimated-decoded<=20L*FfmpegDecoder.RATE))
@@ -274,7 +292,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                             if(activePlan!=null && decoded>=activePlan.endFrame){
                                 // Only cut the ending track after both complete overlaps are in hand and the queue boundary is reserved.
                                 val prepared=next?.takeIf{it.candidate==candidate && it.readyFor(overlap)}?.take()
-                                if(prepared!=null && candidate!=null && tail.frames==overlap){
+                                if(prepared!=null && candidate!=null && tail.frames==activePlan.retainedFrames){
                                     val ok=synchronized(lock){if(current(g)&&autoBlend&&nextCandidate(playingIndex)==candidate){schedulingAhead=true;boundaryReserved=true;true}else false}
                                     if(ok){reserved=prepared;reservedCandidate=candidate;break}
                                 }
@@ -284,7 +302,7 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                             val n=active.read(raw,request,dsp)
                             if(n==0){if(plan!=null)abandonPlan();break}
                             decoded+=n
-                            if(estimated>0&&estimated-decoded<=tailCapacityWindow(overlap))tail.append(raw,n,::push)
+                            if(estimated>0&&estimated-decoded<=tailCapacityWindow(plan?.retainedFrames?:overlap))tail.append(raw,n,::push)
                             else push(raw,0,n)
                             tick()
                         }
@@ -297,17 +315,41 @@ internal class DesktopPlayerConnection(private val catalog: DesktopCatalog): Aut
                         val accepted=reserved!=null||synchronized(lock){if(current(g)&&nextCandidate(playingIndex)==candidate){schedulingAhead=true;boundaryReserved=true;true}else false}
                         if(!accepted){available.close();tail.drain(emit=::push);break}
                         try {
-                            val n=minOf(tail.frames,available.primedFrames)
-                            tail.drain(tail.frames-n,::push)
-                            var mixed=0
+                            val move=plan.takeIf{reserved!=null}
+                            val n=move?.frames?:minOf(tail.frames,available.primedFrames)
                             val curve=crossfadeCurve
-                            while(current(g)&&mixed<n){val block=minOf(raw.size/2,n-mixed)
-                                check(tail.read(raw,block)==block);check(available.read(incoming,block,dsp)==block)
-                                mixCrossfade(raw,incoming,block,mixed.toLong(),n.toLong(),curve);push(raw,0,block);mixed+=block
+                            if(move!=null){
+                                check(tail.frames==move.retainedFrames && available.primedFrames>=n)
+                                val rateHz=FfmpegDecoder.RATE
+                                val sourceFrame=(active.start*rateHz).toLong()+move.startFrame-move.preRoll
+                                MoveFx(move.outgoing,active.key,sourceFrame,rateHz).use { endingFx ->
+                                    MoveFx(move.incoming,available.key,(available.start*rateHz).toLong(),rateHz).use { incomingFx ->
+                                        var pre=move.preRoll
+                                        while(current(g)&&pre>0){val block=minOf(raw.size/2,pre)
+                                            check(tail.read(raw,block)==block);endingFx.process(raw,block);push(raw,0,block);pre-=block
+                                        }
+                                        var mixed=0
+                                        while(current(g)&&mixed<n){val block=minOf(raw.size/2,n-mixed)
+                                            check(tail.read(raw,block)==block);check(available.read(incoming,block,dsp)==block)
+                                            endingFx.process(raw,block);incomingFx.process(incoming,block)
+                                            mixPrismMove(raw,incoming,block,mixed.toLong(),n.toLong(),move.placement,curve)
+                                            push(raw,0,block);mixed+=block
+                                        }
+                                    }
+                                }
+                                if(current(g)){recentMoves.addLast(move.placement.move);if(recentMoves.size>2)recentMoves.removeFirst()}
+                            }else{
+                                tail.drain(tail.frames-n,::push)
+                                var mixed=0
+                                while(current(g)&&mixed<n){val block=minOf(raw.size/2,n-mixed)
+                                    check(tail.read(raw,block)==block);check(available.read(incoming,block,dsp)==block)
+                                    mixCrossfade(raw,incoming,block,mixed.toLong(),n.toLong(),curve);push(raw,0,block);mixed+=block
+                                }
+                                if(current(g)){recentMoves.addLast(Move.BLEND);if(recentMoves.size>2)recentMoves.removeFirst()}
                             }
                             if(!current(g))return
                             val boundary=written
-                            upcoming.addLast(segment(available,candidate.index,boundary,available.start+n*available.rate/FfmpegDecoder.RATE))
+                            upcoming.addLast(segment(available,candidate.index,boundary,available.start+n*available.rate/FfmpegDecoder.RATE,move?.placement?.move?.name))
                             boundaryReserved=false
                             decodedPrefix=n.toLong()
                             active.close();track=available;playingIndex=candidate.index

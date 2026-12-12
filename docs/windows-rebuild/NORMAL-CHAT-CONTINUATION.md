@@ -22,3 +22,7 @@ Reserve complex authentication, repository migration, Spotify mirror reconciliat
 ## Latest source increment — baseline c502ede6
 
 Normal ChatGPT can implement difficult coherent engine work too; Codex is the final verifier/troubleshooter, not a blanket reservation. This update adds linked Spotify snapshots, original audio analysis/DJ ordering/same-rate automatic blend, measured smart rules and tag rename. Read HANDOFF and CODEX-FINAL-VERIFICATION first. Prior library cleanup remains applied. No new release claims. Use root one-click CMD updater (fixed owner path, offline apply, no Git writes); never upload the ZIP into Git. Always deliver concise commit summary and description. See new tests and CI scope in VALIDATION. Do not reapply older cumulative packages.
+
+## Latest increment — verified b925c573
+
+Read HANDOFF and CODEX-FINAL-VERIFICATION. Both baseline CI jobs passed on retry. Current uncommitted delivery extends original AutoMix same-rate effects, real DJ continuation, progressive CPU stem read, local video surface, Spotify liked list. See exact integration paths in ARCHITECTURE; keep full master spec. Continue tempo ramps/clock and robust stem scheduling, then authorized Canvas and other incomplete areas. Do not treat runtime limitations as a reason to stop source work, but do not claim unverified behavior. One-click changed-files-only delivery at fixed owner path, no Git writes, include summary and description. Do not reapply earlier packages.

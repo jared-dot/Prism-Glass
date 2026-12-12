@@ -87,6 +87,13 @@ class SpotifyParseTest {
         assertEquals("USUG11904206", page.items[0].track.isrc)
     }
 
+    @Test fun completeSavedTracksRejectMissingOrMalformedRows() {
+        val valid=SpotifyFixtures.page(listOf(SpotifyFixtures.saved(blinding,"2025-06-01T08:00:00Z")))
+        assertEquals(1,SpotifyParse.completeSavedTracksPage(valid).items.size)
+        assertTrue(runCatching { SpotifyParse.completeSavedTracksPage("""{"items":[],"next":null}""") }.isFailure)
+        assertTrue(runCatching { SpotifyParse.completeSavedTracksPage("""{"items":[{"track":null}],"next":null,"total":1}""") }.isFailure)
+    }
+
     @Test fun searchAndErrors() {
         assertEquals(listOf("Creep"), SpotifyParse.searchTracks(SpotifyFixtures.search(creep)).map { it.title })
         assertEquals(emptyList<Any>(), SpotifyParse.searchTracks("""{"tracks":{"items":[]}}"""))
