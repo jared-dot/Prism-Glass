@@ -389,7 +389,7 @@ fun main() {
                     else if(page==Page.Playlists && activePlaylist==null) {
                         var name by remember {mutableStateOf("")}
                         Row(verticalAlignment=Alignment.CenterVertically){OutlinedTextField(name,{name=it},label={Text("New playlist")},modifier=Modifier.weight(1f));TextButton(onClick={val title=name;mutateLibrary { desktopLibrary.create(title,emptyList()) };name=""},enabled=libraryLoaded && name.isNotBlank()){Text("Create")}}
-                        LazyColumn {itemsIndexed(playlists,key={_,p->p.id}){i,p->Row(Modifier.fillMaxWidth().insetSeparator(i < playlists.lastIndex, scheme.background, 0.dp, 0.dp).padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){Text(p.title,Modifier.weight(1f).clickable{activePlaylist=p.id});Text("${p.tracks.size} tracks");TextButton(onClick={mutateLibrary { desktopLibrary.remove(p.id) }}){Text("Remove")}}}}
+                        PlaylistFoldersView(playlists, desktopLibrary, { activePlaylist = it }, { id -> mutateLibrary { desktopLibrary.remove(id) } })
                     } else if(page.catalogRoot!=null) { catalogStateHolder.SaveableStateProvider(page.name) { val root=page.catalogRoot!!;CataloguePage(catalog,root,player,favorites,::toggleFavorite,reduced,submittedSidebarSearch,sidebarSearchSequence,catalogSessions.getValue(root)) } } else if(rows.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(query.isNotBlank()) "No matching tracks" else "Add local music to get started",color=secondary)}
                     else LazyColumn(Modifier.fillMaxSize()) {
                         itemsIndexed(rows,key={i,path->"$i:$path"}){i,path->

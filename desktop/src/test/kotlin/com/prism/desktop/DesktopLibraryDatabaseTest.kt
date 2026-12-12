@@ -1,5 +1,7 @@
 package com.prism.desktop
 
+import com.prism.music.data.PlaylistFolder
+
 import java.io.File
 import java.nio.file.Files
 import java.sql.DriverManager
@@ -57,5 +59,53 @@ class DesktopLibraryDatabaseTest {
         assertFails { DesktopLibrary(db, { "invalid JSON" to "[]" }).playlists() }
         val p = playlist("p", 1L, listOf("song"))
         assertEquals(listOf(p), DesktopLibrary(db, { legacy(listOf(p), emptyList()) }).playlists())
+    }
+
+    @Test fun folderUpgradeAndRepeatedImportKeepLocalNamesAndPlacements() = fixture { db ->
+        val repo = DesktopLibrary(db, { "[]" to "[]" })
+        val playlist = playlist("PLfirst", 12L, listOf("a"))
+        repo.merge(listOf(playlist))
+        DriverManager.getConnection("jdbc:sqlite:${db.absolutePath}").use { c ->
+            c.createStatement().use { s ->
+                s.execute("DROP TABLE folder_entries")
+                s.execute("DROP TABLE folders")
+                s.execute("PRAGMA user_version=1")
+            }
+        }
+        val reopened = DesktopLibrary(db, { error("Schema 1 must not replay legacy data") })
+        assertEquals(listOf(playlist), reopened.playlists())
+        reopened.createFolder("Local")
+        val local = reopened.folders().single()
+        reopened.moveToFolder("VLPLfirst", local.id)
+        val imported = listOf(
+            local.copy(name = "Remote", playlists = listOf("PLsecond", "VLPLsecond")),
+            PlaylistFolder("other", "Other", listOf("PLfirst", "PLthird"), 1)
+        )
+        repeat(2) { reopened.merge(emptyList(), imported) }
+        assertEquals(local.copy(playlists = listOf("VLPLfirst", "PLsecond")), reopened.folders().single { it.id == local.id })
+        assertEquals(listOf("PLthird"), reopened.folders().single { it.id == "other" }.playlists)
+        reopened.remove("PLfirst")
+        assertEquals(listOf("PLsecond"), reopened.folders().single { it.id == local.id }.playlists)
+    }
+
+    @Test fun portableBackupRestoresFoldersIntoAnotherProfile() = fixture { db ->
+        val source = DesktopStore(File(db.parentFile, "source"))
+        val target = DesktopStore(File(db.parentFile, "target"))
+        try {
+            val original = DesktopLibrary(source)
+            val list = original.create("Weekend", emptyList()).single()
+            original.createFolder("Saved")
+            original.moveToFolder(list.id, original.folders().single().id)
+            val archive = File(db.parentFile, "portable.zip")
+            DesktopBackup(source, DesktopCatalog(source), original)
+                .export(archive, emptySet(), emptyList(), emptyMap(), emptyMap())
+            val restored = DesktopLibrary(target)
+            val backup = DesktopBackup(target, DesktopCatalog(target), restored)
+            repeat(2) { backup.importBackup(archive) }
+            assertEquals(original.playlistBackup(), restored.playlistBackup())
+        } finally {
+            source.close()
+            target.close()
+        }
     }
 }

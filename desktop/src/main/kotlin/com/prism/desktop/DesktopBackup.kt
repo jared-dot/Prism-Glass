@@ -1,5 +1,6 @@
 package com.prism.desktop
 
+import com.prism.music.data.PlaylistFolder
 import com.prism.music.data.model.AlbumRef
 import com.prism.music.data.model.ArtistRef
 import com.prism.music.data.model.Song
@@ -71,7 +72,9 @@ internal class DesktopBackup(private val store:DesktopStore, private val catalog
                 }
             } finally { dir.deleteRecursively() }
         }
-        val playlists=read(zip,"files/library/prism.json",64*1024*1024)?.let { text -> json.parseToJsonElement(text).jsonObject["lists"]?.jsonArray?.mapNotNull { element ->
+        val portableLibrary = read(zip,"files/library/prism.json",64*1024*1024)?.let { json.parseToJsonElement(it).jsonObject }
+        val folders = portableLibrary?.get("folders")?.let { json.decodeFromJsonElement(ListSerializer(PlaylistFolder.serializer()), it) }.orEmpty()
+        val playlists=portableLibrary?.let { it["lists"]?.jsonArray?.mapNotNull { element ->
             val p=element.jsonObject;val id=p.s("id")?.takeIf { it.startsWith("prism:") } ?: return@mapNotNull null;val title=p.s("title") ?: return@mapNotNull null
             val tracks=p["songs"]?.jsonArray?.mapNotNull { runCatching { json.decodeFromJsonElement(Song.serializer(),it) }.getOrNull()?.takeIf { s -> DesktopCatalog.isVideoId(s.id) && !s.isUpload }?.also { s->songs[s.id]=s }?.let { s->"ytm:${s.id}" } }.orEmpty()
             DesktopPlaylist(id,title,tracks,p.l("createdAt"),p.l("updatedAt"))
@@ -89,14 +92,15 @@ internal class DesktopBackup(private val store:DesktopStore, private val catalog
         val userLyrics = read(zip, UserLyricsStore.BACKUP_ENTRY, UserLyricsStore.MAX_BACKUP_BYTES)
             ?.let { UserLyricsStore.decodeBackup(it) }.orEmpty()
         // Persist only once all selected entries have parsed successfully.
-        catalog.rememberSongs(songs.values.toList());library.mergePlays(events.filter { it.songId in songs });val merged=library.merge(playlists)
+        catalog.rememberSongs(songs.values.toList());library.mergePlays(events.filter { it.songId in songs });val merged=library.merge(playlists, folders)
         if (userLyrics.isNotEmpty()) lyrics.mergeUserLyrics(userLyrics)
         val existing=runCatching { json.parseToJsonElement(store.get("portableAdjustments","{}" )).jsonObject }.getOrDefault(JsonObject(emptyMap()))
         store.set("portableAdjustments",JsonObject(existing+adjustments.filter { (k,v)->PrismPortablePolicy.songKey(k) && SongAdjustment.decode(v).encoded()==v }.mapValues { JsonPrimitive(it.value) }).toString())
         Imported(likes,history.entries.sortedByDescending { it.value }.map { "ytm:${it.key}" },appearance,rates,adjustments.filterKeys(PrismPortablePolicy::songKey).filterValues{SongAdjustment.decode(it).encoded()==it}.mapValues{SongAdjustment.decode(it.value).pitch},merged)
     }
     fun export(file:File,favorites:Set<String>,history:List<String>,rates:Map<String,Double>,pitches:Map<String,Int>) {
-        val playlists=library.playlists();val plays=library.plays();val keys=(favorites+history+playlists.flatMap { it.tracks }+plays.map { "ytm:${it.songId}" }).filter(DesktopCatalog::isOnline).distinct()
+        val (playlists, folders) = library.playlistBackup()
+        val plays=library.plays();val keys=(favorites+history+playlists.flatMap { it.tracks }+plays.map { "ytm:${it.songId}" }).filter(DesktopCatalog::isOnline).distinct()
         val last=plays.groupBy { it.songId }.mapValues { it.value.maxOf { p->p.timestamp } }
         val songs=keys.mapNotNull(catalog::song).distinctBy { it.id }
         val portableSongs=buildJsonArray { songs.forEach { s->add(buildJsonObject {
@@ -105,7 +109,7 @@ internal class DesktopBackup(private val store:DesktopStore, private val catalog
         val settings=buildJsonObject { PrismPortablePolicy.appearance.forEach { key->val value=store.appearance(key);val prefix= com.prism.music.data.prefs.PrismGlassAppearance.values[key]?.substringBefore(':') ?: return@forEach;val tagged="$prefix:$value";if(PrismPortablePolicy.accepts(key,tagged,true))put(key,tagged) } }
         val kept=runCatching { json.parseToJsonElement(store.get("portableAdjustments","{}" )).jsonObject }.getOrDefault(JsonObject(emptyMap()))
         val adjustments=buildJsonObject { kept.forEach { (k,v)->if(PrismPortablePolicy.songKey(k))put(k,v) };rates.filterKeys(PrismPortablePolicy::songKey).forEach { (k,v)->val old=SongAdjustment.decode(kept[k]?.jsonPrimitive?.contentOrNull);put(k,old.copy(speed=v.toFloat().coerceIn(.5f,2f),pitch=(pitches[k]?:old.pitch).coerceIn(-12,12)).encoded()) } }
-        val lib=buildJsonObject { putJsonArray("lists") { playlists.forEach { p->add(buildJsonObject { put("id",p.id);put("title",p.title);put("createdAt",p.createdAt);put("updatedAt",p.updatedAt);put("songs",json.encodeToJsonElement(ListSerializer(Song.serializer()),p.tracks.mapNotNull(catalog::song))) }) } } }
+        val lib=buildJsonObject { put("folders", json.encodeToJsonElement(ListSerializer(PlaylistFolder.serializer()), folders)); putJsonArray("lists") { playlists.forEach { p->add(buildJsonObject { put("id",p.id);put("title",p.title);put("createdAt",p.createdAt);put("updatedAt",p.updatedAt);put("songs",json.encodeToJsonElement(ListSerializer(Song.serializer()),p.tracks.mapNotNull(catalog::song))) }) } } }
         val manifest=buildJsonObject { put("format",2);put("app",PrismBackupPolicy.APP_ID);put("versionCode",7);put("versionName","1.0.6");put("createdAt",System.currentTimeMillis());put("appearanceSchema",PrismBackupPolicy.APPEARANCE_SCHEMA);put("desktopPortableSchema",PrismPortablePolicy.SCHEMA);put("bring",true);putJsonArray("parts"){add("HISTORY");add("LIBRARY");add("SETTINGS")} }
         val temp=File.createTempFile("prism-portable-",".zip",file.absoluteFile.parentFile)
         try { ZipOutputStream(temp.outputStream()).use { zip ->

@@ -3,6 +3,8 @@ package com.prism.desktop
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import com.prism.music.data.PlaylistFolder
+import com.prism.music.data.PlaylistFolders
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
@@ -57,6 +59,15 @@ internal class DesktopLibrary(
         val version = c.createStatement().use { s -> s.executeQuery("PRAGMA user_version").use { r -> r.next(); r.getInt(1) } }
         check(version in 0..SCHEMA_VERSION) { "Unsupported Prism desktop library schema $version" }
         if (version == SCHEMA_VERSION) return
+        if (version == 0) migrateLegacy(c)
+        c.createStatement().use { s ->
+            s.execute("CREATE TABLE folders (id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,created_at INTEGER NOT NULL)")
+            s.execute("CREATE TABLE folder_entries (folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE, ordinal INTEGER NOT NULL, playlist_id TEXT NOT NULL, PRIMARY KEY(folder_id,ordinal))")
+            s.execute("PRAGMA user_version = $SCHEMA_VERSION")
+        }
+    }
+
+    private fun migrateLegacy(c: Connection) {
         val (oldPlaylists, oldPlays) = legacy()
         // Fail closed on malformed JSON. In particular, do not mark migration complete or turn
         // a parse error into an empty library. The entire operation can be retried after recovery.
@@ -72,7 +83,7 @@ internal class DesktopLibrary(
         playlists.forEach { mergePlaylist(c, it) }
         // Migration preserves existing records; normal new-event validation remains below.
         insertPlays(c, plays)
-        c.createStatement().use { it.execute("PRAGMA user_version = $SCHEMA_VERSION") }
+
     }
 
     private fun readPlaylists(c: Connection): List<DesktopPlaylist> {
@@ -129,9 +140,59 @@ internal class DesktopLibrary(
         }
     }
 
+    private fun readFolders(c: Connection): List<PlaylistFolder> {
+        val members = mutableMapOf<String, MutableList<String>>()
+        c.createStatement().use { statement ->
+            statement.executeQuery("SELECT folder_id, playlist_id FROM folder_entries ORDER BY folder_id, ordinal").use { r ->
+                while (r.next()) members.getOrPut(r.getString(1)) { mutableListOf() }.add(r.getString(2))
+            }
+            return statement.executeQuery("SELECT id,name,created_at FROM folders ORDER BY created_at,rowid").use { r ->
+                buildList { while (r.next()) add(PlaylistFolder(r.getString(1), r.getString(2), members[r.getString(1)].orEmpty(), r.getLong(3))) }
+            }
+        }
+    }
+
+    fun folders(): List<PlaylistFolder> = transaction(::readFolders)
+
+    private fun writeFolder(c: Connection, folder: PlaylistFolder) {
+        c.prepareStatement("INSERT INTO folders(id,name,created_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name").use { s ->
+            s.setString(1,folder.id); s.setString(2,folder.name); s.setLong(3,folder.createdAt); s.executeUpdate()
+        }
+        c.prepareStatement("DELETE FROM folder_entries WHERE folder_id=?").use { it.setString(1,folder.id); it.executeUpdate() }
+        c.prepareStatement("INSERT INTO folder_entries(folder_id,ordinal,playlist_id) VALUES(?,?,?)").use { s ->
+            folder.playlists.forEachIndexed { ordinal, key -> s.setString(1,folder.id); s.setInt(2,ordinal); s.setString(3,key); s.addBatch() }
+            s.executeBatch()
+        }
+    }
+
+    fun createFolder(name: String) = transaction { c ->
+        require(name.isNotBlank())
+        writeFolder(c, PlaylistFolder("folder:" + UUID.randomUUID().toString().replace("-","").take(10), name.trim(), createdAt = now()))
+    }
+    fun renameFolder(id: String, name: String) = transaction { c ->
+        require(name.isNotBlank())
+        c.prepareStatement("UPDATE folders SET name=? WHERE id=?").use { it.setString(1,name.trim()); it.setString(2,id); it.executeUpdate() }
+    }
+    fun deleteFolder(id: String) = transaction { c ->
+        c.prepareStatement("DELETE FROM folders WHERE id=?").use { it.setString(1,id); it.executeUpdate() }
+    }
+    fun moveToFolder(playlist: String, id: String?) = transaction { c ->
+        val before = readFolders(c)
+        require(id == null || before.any { it.id == id })
+        PlaylistFolders.move(before, playlist, id).forEachIndexed { i, folder -> if (before[i] != folder) writeFolder(c, folder) }
+    }
+
     fun playlists(): List<DesktopPlaylist> = transaction(::readPlaylists)
-    fun merge(values: List<DesktopPlaylist>): List<DesktopPlaylist> = transaction { c ->
+    fun playlistBackup() = transaction { c -> readPlaylists(c) to readFolders(c) }
+    fun merge(values: List<DesktopPlaylist>, folders: List<PlaylistFolder> = emptyList()): List<DesktopPlaylist> = transaction { c ->
         values.forEach { mergePlaylist(c, it) }
+        if (folders.isNotEmpty()) {
+            val existing = readFolders(c)
+            val byId = existing.associateBy { it.id }
+            for (folder in PlaylistFolders.merge(existing, folders)) {
+                if (folder != byId[folder.id]) writeFolder(c, folder)
+            }
+        }
         readPlaylists(c)
     }
     fun create(title: String, tracks: List<String>): List<DesktopPlaylist> {
@@ -155,6 +216,12 @@ internal class DesktopLibrary(
     fun addTrack(id: String, track: String) = changeTracks(id) { it + track }
     fun removeTrack(id: String, track: String) = changeTracks(id) { it.filterNot { t -> t == track } }
     fun remove(id: String): List<DesktopPlaylist> = transaction { c ->
+        val plainId = id.removePrefix("VL")
+        c.prepareStatement("DELETE FROM folder_entries WHERE playlist_id IN (?, ?)").use {
+            it.setString(1, plainId)
+            it.setString(2, "VL" + plainId)
+            it.executeUpdate()
+        }
         c.prepareStatement("DELETE FROM playlists WHERE id = ?").use { s -> s.setString(1, id); s.executeUpdate() }
         readPlaylists(c)
     }
@@ -176,5 +243,5 @@ internal class DesktopLibrary(
     fun mergePlays(values: List<DesktopPlay>) = transaction { c ->
         insertPlays(c, values.filter { DesktopCatalog.isVideoId(it.songId) && it.timestamp > 0 && it.playedMs in 1..86_400_000L })
     }
-    private companion object { const val SCHEMA_VERSION = 1 }
+    private companion object { const val SCHEMA_VERSION = 2 }
 }

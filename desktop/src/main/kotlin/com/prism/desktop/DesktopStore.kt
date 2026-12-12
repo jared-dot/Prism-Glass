@@ -12,8 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.zip.ZipFile
 
 /** No account credentials or Android filesystem paths. Local device data is not an Android backup. */
-internal class DesktopStore {
-    private val dir=File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "PrismGlass")
+internal class DesktopStore(private val dir: File = File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "PrismGlass")) {
     private val file=File(dir,"desktop.properties")
     fun libraryDatabaseFile(): File = File(dir,"library.sqlite3")
     fun lastFmCredentialFile() = File(dir, "credentials/lastfm.dpapi")
