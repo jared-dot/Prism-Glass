@@ -68,7 +68,7 @@ internal class CatalogueSession(root: CatalogRoot) {
     val destinationTones=mutableStateMapOf<String,Color>()
 }
 
-@Composable internal fun CataloguePage(catalog: DesktopCatalog, root: CatalogRoot, player: DesktopPlayerConnection, favorites: Set<String>, toggleFavorite: (String) -> Unit, reduced: Boolean, sidebarQuery: String = "", sidebarSequence: Int = 0, session: CatalogueSession) {
+@Composable internal fun CataloguePage(catalog: DesktopCatalog, root: CatalogRoot, player: DesktopPlayerConnection, favorites: Set<String>, toggleFavorite: (String) -> Unit, reduced: Boolean, sidebarQuery: String = "", sidebarSequence: Int = 0, session: CatalogueSession, tagTrack: (String) -> Unit) {
     var stack by session.stackState
     var forward by session.forwardState
     val destination = stack.last()
@@ -192,7 +192,7 @@ internal class CatalogueSession(root: CatalogRoot) {
                             }))
                         }
                         itemsIndexed(model.tracks,key={i,s->"track:$i:${s.id}"}) { index,song ->
-                            OnlineTrackRow(catalog,song,if(model.album)index+1 else null,index < model.tracks.lastIndex,favorites,toggleFavorite,{play(model.tracks,index)},{catalog.rememberSongs(listOf(song)).firstOrNull()?.let(player::addNext)},key==queryKey)
+                            OnlineTrackRow(catalog,song,if(model.album)index+1 else null,index < model.tracks.lastIndex,favorites,toggleFavorite,{play(model.tracks,index)},{catalog.rememberSongs(listOf(song)).firstOrNull()?.let(player::addNext)},key==queryKey, tagTrack)
                         }
                         model.shelves.forEachIndexed { index,shelf ->
                             item(key="shelf:$index") {
@@ -216,7 +216,7 @@ internal class CatalogueSession(root: CatalogRoot) {
                                                         tracks.forEachIndexed { row,song ->
                                                             OnlineTrackRow(catalog,song,null,row<tracks.lastIndex,favorites,toggleFavorite,
                                                                 {play(songs,column*ShelfDensityPolicy.SONG_ROWS+row)},
-                                                                {catalog.rememberSongs(listOf(song)).firstOrNull()?.let(player::addNext)},key==queryKey)
+                                                                {catalog.rememberSongs(listOf(song)).firstOrNull()?.let(player::addNext)},key==queryKey, tagTrack)
                                                         }
                                                     }
                                                 }
@@ -298,7 +298,7 @@ internal object DesktopArtworkTone {
     }
 }
 
-@Composable private fun OnlineTrackRow(catalog:DesktopCatalog,song:Song,number:Int?,divider:Boolean,favorites:Set<String>,toggle:(String)->Unit,play:()->Unit,next:()->Unit,active:Boolean=true) {
+@Composable private fun OnlineTrackRow(catalog:DesktopCatalog,song:Song,number:Int?,divider:Boolean,favorites:Set<String>,toggle:(String)->Unit,play:()->Unit,next:()->Unit,active:Boolean=true,tagTrack:(String)->Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val artistColumn=number==null && maxWidth>=720.dp
         var menu by remember(song.id){mutableStateOf(false)}
@@ -311,6 +311,7 @@ internal object DesktopArtworkTone {
             Box {
                 DesktopControl("···","Track actions",{menu=true},enabled=active,size=36)
                 DropdownMenu(menu && active,{menu=false}) {
+                    DropdownMenuItem(text={Text("Tags")},onClick={menu=false;catalog.rememberSongs(listOf(song)).firstOrNull()?.let(tagTrack)})
                     DropdownMenuItem(text={Text("Play next")},onClick={menu=false;next()})
                     DropdownMenuItem(text={Text(if("ytm:${song.id}" in favorites)"Remove favorite" else "Add to favorites")},onClick={menu=false;catalog.rememberSongs(listOf(song)).firstOrNull()?.let(toggle)})
                 }
@@ -364,7 +365,7 @@ internal object DesktopArtworkTone {
     }
     fun roman(text:String):String {
         if(!romanize)return text
-        return com.prism.music.data.lyrics.roman.Greek.romanize(com.prism.music.data.lyrics.roman.Cyrillic.romanize(com.prism.music.data.lyrics.roman.Hangul.romanize(text)))
+        return com.prism.music.data.lyrics.roman.Kana.romanize(com.prism.music.data.lyrics.roman.Greek.romanize(com.prism.music.data.lyrics.roman.Cyrillic.romanize(com.prism.music.data.lyrics.roman.Hangul.romanize(text))))
     }
     fun update(action:suspend(String)->Unit){val k=key?:return;if(busy)return;busy=true;scope.launch{try{action(k)}catch(e:CancellationException){throw e}catch(e:Exception){error="Lyrics operation failed (${e.javaClass.simpleName})"}finally{busy=false}}}
     LaunchedEffect(key,reload,source) {
@@ -384,7 +385,7 @@ internal object DesktopArtworkTone {
                 DropdownMenuItem(text={Text("Search as different title / artist")},onClick={sourcesOpen=false;searchAs=true})
                 DropdownMenuItem(text={Text("Edit or paste your lyrics")},onClick={sourcesOpen=false;editor=lyrics?.plain?:lyrics?.lines?.filterNot{it.gap}?.joinToString("\n"){it.text}.orEmpty();editing=true})
                 DropdownMenuItem(text={Text("Sync lines to playback")},onClick={sourcesOpen=false;val text=lyrics?.plain?:lyrics?.lines?.filterNot{it.gap}?.joinToString("\n"){it.text}.orEmpty();if(text.isNotBlank()){sync=com.prism.music.data.lyrics.LyricsSyncSession.fromPlainText(text);syncOpen=true}},enabled=lyrics!=null)
-                DropdownMenuItem(text={Text(if(romanize)"Original script" else "Romanize Korean, Cyrillic and Greek")},onClick={sourcesOpen=false;romanize=!romanize})
+                DropdownMenuItem(text={Text(if(romanize)"Original script" else "Romanize Korean, kana, Cyrillic and Greek")},onClick={sourcesOpen=false;romanize=!romanize})
                 DropdownMenuItem(text={Text("Remove your saved lyrics")},onClick={sourcesOpen=false;update{catalog.deleteUserLyrics(it);source=null;reload++}})
             }}
         }
@@ -411,7 +412,7 @@ internal object DesktopArtworkTone {
                 }
                 val content=if(i==active&&line.words.isNotEmpty()&&!line.gap)styled(line.words)else androidx.compose.ui.text.AnnotatedString(if(line.gap)"•••"else roman(line.text))
                 val align=if(line.alignEnd)androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Start
-                Column(Modifier.fillMaxWidth().clickable{seek(line.ms/1000.0)}){
+                Column(Modifier.fillMaxWidth().clickable(enabled=line.ms>=0){seek(line.ms/1000.0)}){
                     Text(content,Modifier.fillMaxWidth(),fontSize=18.sp,fontWeight=FontWeight.SemiBold,color=highlight,textAlign=align)
                     translated.getOrNull(i)?.let { Text(it, Modifier.fillMaxWidth(), color = inactive, textAlign = align) }
                     if(line.background.isNotEmpty())Text(if(i==active)styled(line.background)else androidx.compose.ui.text.AnnotatedString(roman(line.background.joinToString(""){it.text})),Modifier.fillMaxWidth(),fontSize=13.sp,color=highlight,textAlign=align)

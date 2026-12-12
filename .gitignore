@@ -18,3 +18,21 @@ CLAUDE.md
 /prism-glass-source.zip
 /prism-glass-source.zip.part*
 /Prism-Glass-*.zip
+
+# Local reconstruction delivery and generated runtime files
+/.prism-delivery/
+/Prism-Glass.zip
+/Prism_Glass_*.zip
+/.prism-update-*/
+**/local.properties
+**/keystore.properties
+**/credentials/
+**/*.dpapi
+**/.env
+**/.env.local
+**/*.partial
+**/hs_err_pid*.log
+/desktop/models/
+/desktop/downloads/
+/desktop/cache/
+/desktop/.gradle/

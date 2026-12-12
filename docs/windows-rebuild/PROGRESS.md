@@ -13,3 +13,11 @@
 | `4092e282` | SpotifyImportMatches, DesktopSpotify, SpotifySettingsPanel and DesktopLibrary schema 3 persist recording candidates, manual confirmations and retry timing. Confirmed recordings enter the current import and are reused on later imports. |
 
 Use [HANDOFF](HANDOFF.md) for current work, [FEATURE-PARITY](FEATURE-PARITY.md) for remaining requirements and [VALIDATION](VALIDATION.md) for test evidence. Git history retains historical package-stage reports.
+
+## Normal ChatGPT update after ac2bdcd8
+
+- Integrated nested folder management, original smart rules, tags, playable Replay groupings, download removal/storage, and Kana romanization in source.
+- Added schema 4 migrations and focused desktop/Android regression cases. The original spec and workspace reference remain unchanged.
+- Removed obsolete tracked split source archive, unreferenced promotional media and historical delivery package; retained referenced assets, source, dependencies and attribution. Updated ignore rules.
+- New revision not committed or pushed by ChatGPT. Targeted standalone Kotlin, SQLite and syntax checks passed; full Gradle and platform tests remain unverified. See VALIDATION and NORMAL-CHAT-CONTINUATION.
+

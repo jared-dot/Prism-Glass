@@ -187,6 +187,7 @@ class Backup(private val c: AppContainer) {
         var manifest: BackupManifest? = null
         var settings: Map<String, String> = emptyMap()
         var userLyrics: Map<String, String> = emptyMap()
+        var portableTags: TagsFile? = null
         var adjustments: Map<String, String> = emptyMap()
         // Read bounded portable entries only. Normal Android backups follow the original restore path.
         val stream = ctx.contentResolver.openInputStream(uri) ?: return false
@@ -207,6 +208,10 @@ class Backup(private val c: AppContainer) {
         ZipInputStream((ctx.contentResolver.openInputStream(uri) ?: error("Unable to read backup")).buffered()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
+                if (entry.name == TAGS_ENTRY) {
+                    portableTags = InnerTube.json.decodeFromString(TagsFile.serializer(), boundedPortableBytes(zip, 64 * 1024 * 1024).decodeToString())
+                    continue
+                }
                 if (entry.name == UserLyricsStore.BACKUP_ENTRY) {
                     val bytes = boundedPortableBytes(zip, UserLyricsStore.MAX_BACKUP_BYTES)
                     require(bytes.size <= UserLyricsStore.MAX_BACKUP_BYTES)
@@ -224,6 +229,7 @@ class Backup(private val c: AppContainer) {
         BringOver.merge(content, c.db, ::prefsOf, c.prismLibrary)
         c.artistPrefs.reload(); c.versions.reload(); c.exclusions.reload()
         c.userLyrics.mergeMissing(userLyrics)
+        portableTags?.let { c.tags.mergePortable(it) }
         c.settings.mergePortableAppearance(settings)
         val prefs = prefsOf("song_adjustments")
         prefs.edit().apply { adjustments.forEach { (k,v) -> if (!prefs.contains(k)) putString(k,v) } }.commit()

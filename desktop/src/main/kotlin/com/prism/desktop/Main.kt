@@ -68,6 +68,7 @@ import dev.chrisbanes.haze.glass.OpticalSizeValue
 import dev.chrisbanes.haze.glass.hazeGlass
 import dev.chrisbanes.haze.blur.hazeBlur
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
@@ -80,7 +81,7 @@ private val mediaExtensions=setOf("mp3","wav","aif","aiff","m4a","mp4","aac","fl
 private val appearanceKeys=setOf("theme_mode","glass_kind","glass_blur","glass_frost","glass_wash","glass_highlights","glass_shadow","reduce_motion")
 private val accent=Color(0xFFFA4166)
 private data class DesktopAppearance(val dark:Boolean,val clear:Boolean,val blur:Float,val tint:Float,val wash:Float,val highlight:Float,val shadow:Float,val reduced:Boolean)
-private enum class Page(val label:String,val glyph:String) { Home("Home","⌂"), Search("Search","⌕"), Podcasts("Podcasts","◉"), Library("Local music","♫"), Songs("Songs","♫"), Artists("Artists","♙"), Albums("Albums","▣"), Recent("Recently added","＋"), Playlists("Playlists","≡"), Downloads("Downloads","↓"), Favorites("Favorites","♡"), History("Recently played","↺"), Replay("Replay","◷"), Settings("Settings","⚙"); val catalogRoot get()=when(this){ Home->CatalogRoot.HOME;Search->CatalogRoot.SEARCH;Podcasts->CatalogRoot.PODCASTS;else->null } }
+private enum class Page(val label:String,val glyph:String) { Home("Home","⌂"), Search("Search","⌕"), Podcasts("Podcasts","◉"), Library("Local music","♫"), Songs("Songs","♫"), Artists("Artists","♙"), Albums("Albums","▣"), Recent("Recently added","＋"), Playlists("Playlists","≡"), Downloads("Downloads","↓"), Favorites("Favorites","♡"), Tags("Tags","#"), History("Recently played","↺"), Replay("Replay","◷"), Settings("Settings","⚙"); val catalogRoot get()=when(this){ Home->CatalogRoot.HOME;Search->CatalogRoot.SEARCH;Podcasts->CatalogRoot.PODCASTS;else->null } }
 
 fun main() {
     val store=DesktopStore(); val catalog=DesktopCatalog(store); val playback=DesktopPlayerConnection(catalog)
@@ -192,6 +193,28 @@ fun main() {
     // One mutation lane for playlist UI and backup import. JDBC work never blocks Compose's UI thread.
     val libraryMutationLock = remember { kotlinx.coroutines.sync.Mutex() }
     var libraryLoaded by remember { mutableStateOf(false) }
+    var tags by remember { mutableStateOf(emptyList<DesktopTag>()) }
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
+    var expandedFolders by remember { mutableStateOf(store.list("expandedPlaylistFolders").toSet()) }
+    val folderRevision by desktopLibrary.folderRevision.collectAsState()
+    val folders by produceState(emptyList<com.prism.music.data.PlaylistFolder>(),desktopLibrary,folderRevision) {
+        try { value=withContext(Dispatchers.IO){desktopLibrary.folders()} }
+        catch(cancel:kotlinx.coroutines.CancellationException){throw cancel} catch(_:Exception){message="Could not load folders."}
+    }
+    var activeTag by remember { mutableStateOf<String?>(null) }
+    var tagTrack by remember { mutableStateOf<String?>(null) }
+    var smartEditor by remember { mutableStateOf(false) }
+    var editingSmart by remember { mutableStateOf<DesktopPlaylist?>(null) }
+    val listeningRevision by desktopLibrary.listeningRevision.collectAsState()
+    fun mutateTag(action: () -> Unit) {
+        scope.launch {
+            libraryMutationLock.lock()
+            try { tags = withContext(Dispatchers.IO) { action(); desktopLibrary.tags() } }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (_: Exception) { message = "Could not save tags." }
+            finally { libraryMutationLock.unlock() }
+        }
+    }
     fun mutateLibrary(operation: () -> List<DesktopPlaylist>) {
         scope.launch {
             libraryMutationLock.lock()
@@ -203,13 +226,23 @@ fun main() {
             finally { libraryMutationLock.unlock() }
         }
     }
-    LaunchedEffect(desktopLibrary) { mutateLibrary { desktopLibrary.playlists() } }
+    LaunchedEffect(desktopLibrary) { mutateLibrary { desktopLibrary.playlists() };mutateTag {} }
     var selectingFiles by remember { mutableStateOf(false) }
     var rates by remember { mutableStateOf(store.list("rates").mapNotNull { entry -> entry.substringBefore('\t').toDoubleOrNull()?.let { entry.substringAfter('\t') to it } }.toMap()) }
     fun importFiles(files:List<File>) { scope.launch { selectingFiles=true;try {
         val paths=withContext(Dispatchers.IO) { files.asSequence().flatMap { if(it.isDirectory) it.walkTopDown().maxDepth(20).filter { f -> f.isFile }.take(50000) else sequenceOf(it) }.filter { it.extension.lowercase() in mediaExtensions }.map { it.absolutePath }.distinct().toList() }
         library=(library+paths).distinct();store.list("library",library);message=if(paths.isEmpty()) "No supported audio files found." else "Imported ${paths.size} audio files."
     } catch(e:Exception){message=e.message}finally{selectingFiles=false} } }
+    fun deleteDownload(key:String) {
+        if(downloading)return
+        scope.launch {
+            downloading=true
+            try { downloads=withContext(Dispatchers.IO){catalog.removeDownload(key);catalog.downloaded()};message="Download removed" }
+            catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+            catch(_:Exception){message="Could not remove download. Close any playback using the file and retry."}
+            finally { downloading=false }
+        }
+    }
     fun pick(folder:Boolean=false) {
         val picker=JFileChooser().apply { isMultiSelectionEnabled=!folder;fileSelectionMode=if(folder) JFileChooser.DIRECTORIES_ONLY else JFileChooser.FILES_ONLY; if(!folder) fileFilter=FileNameExtensionFilter("Supported audio",*mediaExtensions.toTypedArray()) }
         if(picker.showOpenDialog(owner)==JFileChooser.APPROVE_OPTION) importFiles(if(folder) listOf(picker.selectedFile) else picker.selectedFiles.toList())
@@ -300,7 +333,7 @@ fun main() {
                         TextButton(onClick={applyPrefs(Defaults.values.mapValues { it.value.toString() })}){Text("Reset glass to defaults")}
                         TextButton(onClick={applyPrefs(appearanceKeys.associateWith { PrismGlassAppearance.values[it]?.substringAfter(':') ?: "false" })}){Text("Reset appearance")}
                         TextButton(onClick={val picker=JFileChooser().apply{fileFilter=FileNameExtensionFilter("Prism backup","zip")};if(picker.showOpenDialog(owner)==JFileChooser.APPROVE_OPTION)scope.launch{try {val imported=withContext(Dispatchers.IO){store.importAppearance(picker.selectedFile,appearanceKeys)};applyPrefs(imported);message="Imported ${imported.size} supported appearance settings."}catch(e:Exception){message=e.message}}}){Text("Import Android Prism Glass appearance")}
-                        TextButton(onClick={val picker=JFileChooser().apply{fileFilter=FileNameExtensionFilter("Prism backup","zip")};if(picker.showOpenDialog(owner)==JFileChooser.APPROVE_OPTION) scope.launch { libraryMutationLock.lock();try { val imported=withContext(Dispatchers.IO){backup.importBackup(picker.selectedFile)}; favorites=favorites+imported.favorites;history=(imported.history+history).distinct();rates=rates+imported.rates;playlists=imported.playlists;libraryLoaded=true;store.list("favorites",favorites.toList());store.list("history",history);store.list("rates",rates.map{(k,v)->"$v\t$k"});pitches=pitches+imported.pitches;store.list("pitches",pitches.map{(k,x)->"$x\t$k"});player.adjustments(rates,pitches);applyPrefs(imported.appearance);message="Portable library merged." } catch(e:kotlinx.coroutines.CancellationException){throw e} catch(e:Exception){message="Backup import failed (${e.javaClass.simpleName})"} finally {libraryMutationLock.unlock()} }}){Text("Import Prism library and settings")}
+                        TextButton(onClick={val picker=JFileChooser().apply{fileFilter=FileNameExtensionFilter("Prism backup","zip")};if(picker.showOpenDialog(owner)==JFileChooser.APPROVE_OPTION) scope.launch { libraryMutationLock.lock();try { val imported=withContext(Dispatchers.IO){backup.importBackup(picker.selectedFile)}; favorites=favorites+imported.favorites;history=(imported.history+history).distinct();rates=rates+imported.rates;playlists=imported.playlists;tags=withContext(Dispatchers.IO){desktopLibrary.tags()};libraryLoaded=true;store.list("favorites",favorites.toList());store.list("history",history);store.list("rates",rates.map{(k,v)->"$v\t$k"});pitches=pitches+imported.pitches;store.list("pitches",pitches.map{(k,x)->"$x\t$k"});player.adjustments(rates,pitches);applyPrefs(imported.appearance);message="Portable library merged." } catch(e:kotlinx.coroutines.CancellationException){throw e} catch(e:Exception){message="Backup import failed (${e.javaClass.simpleName})"} finally {libraryMutationLock.unlock()} }}){Text("Import Prism library and settings")}
                         Text("Audio processing",fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(top=16.dp))
                         Text(if(crossfadeSeconds==0f) "Crossfade off · preload next track" else "Crossfade ${"%.1f".format(crossfadeSeconds)} s")
                         Slider(crossfadeSeconds,{crossfadeSeconds=it},valueRange=0f..10f,onValueChangeFinished={store.set("crossfadeSeconds",crossfadeSeconds.toString())})
@@ -331,6 +364,11 @@ fun main() {
     val haze=rememberHazeState()
     val scheme=remember(bg){desktopColors(bg)}
     DesktopEnvironment(bg) {
+        if(smartEditor) SmartPlaylistEditor(editingSmart,{smartEditor=false}) { title,rules ->
+            val id=editingSmart?.id;smartEditor=false;mutateLibrary { desktopLibrary.saveSmart(id,title,rules) }
+        }
+        tagTrack?.let { key -> TrackTagEditor(catalog.title(key),tags.filter { it.key==key }.map { it.tag },{tagTrack=null},
+            { name -> mutateTag { desktopLibrary.addTag(key,name) } },{ name -> mutateTag { desktopLibrary.removeTag(key,name) } }) }
         BoxWithConstraints(Modifier.fillMaxSize().background(if(dark) Color(0xFF101012) else Color(0xFFE8E8ED)).padding(8.dp).clipToBounds()) {
             val available=maxWidth.value.coerceAtLeast(1f)
             val workspaceHeight=maxHeight.value
@@ -349,14 +387,34 @@ fun main() {
             val immersiveProgress by layout.animateFloat(transitionSpec={if(reduced) snap() else spring(dampingRatio=.90f,stiffness=Spring.StiffnessMediumLow)},label="immersive width"){if(it.immersive)1f else 0f}
             val pane=DesktopWorkspacePolicy.geometry(available,sidebarWidth,progress,panelWidth,panelProgress,immersiveProgress)
             val left=pane.left; val mainWidth=pane.center; val visualPlayerWidth=pane.player
-            val allTracks=remember(library,favorites,history,playlists,downloads){(library+favorites+history+downloads+playlists.flatMap{it.tracks}).distinct()}
+            val allTracks=remember(library,favorites,history,playlists,downloads,tags){(library+favorites+history+downloads+playlists.flatMap{it.tracks}+tags.map{it.key}).distinct()}
+            val selectedPlaylist=playlists.firstOrNull { it.id==activePlaylist }
+            val smart=selectedPlaylist?.smart?.takeIf { page==Page.Playlists }
+            val smartSupported=smart?.let(::desktopSupports)==true
+            var smartRows by remember(selectedPlaylist?.id,smart,allTracks,favorites,downloads,tags,listeningRevision) { mutableStateOf<List<String>?>(null) }
+            var smartError by remember(selectedPlaylist?.id,smart,allTracks,favorites,downloads,tags,listeningRevision) { mutableStateOf(false) }
+            LaunchedEffect(selectedPlaylist?.id,smart,allTracks,favorites,downloads,tags,listeningRevision) {
+                if(smart!=null && smartSupported) try {
+                    smartRows=withContext(Dispatchers.IO) {
+                        val keys=(allTracks+desktopLibrary.plays().map { if(DesktopCatalog.isVideoId(it.songId)) "ytm:${it.songId}" else it.songId }).distinct()
+                        val liked=favorites.toHashSet();val down=downloads.toHashSet()
+                        val found=desktopLibrary.smartTracks(smart,keys.map { key ->
+                            val song=catalog.song(key)
+                            DesktopSmartSong(key,catalog.title(key),song?.artistText,song?.album?.title,key in liked,key in down,!DesktopCatalog.isOnline(key)&&File(key).isFile)
+                        })
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        selectedPlaylist?.id?.let { desktopLibrary.keepSmartTracks(it,smart,found) }
+                        found
+                    }
+                } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel} catch(_:Exception){smartError=true}
+            }
             val groupTracks=remember(allTracks,page){if(page==Page.Artists || page==Page.Albums)allTracks.groupBy { key ->
                 val song=catalog.song(key)
                 (if(page==Page.Artists)song?.primaryArtist else song?.album?.title)?.takeIf{it.isNotBlank()} ?: if(page==Page.Artists)"Unknown artist" else "Unknown album"
             }.toSortedMap() else emptyMap()}
-            val rows=remember(library,favorites,history,page,query,playlists,activePlaylist,downloads,allTracks,groupTracks,activeGroup){(when(page){
-                Page.Downloads->downloads;Page.Playlists->playlists.firstOrNull { it.id==activePlaylist }?.tracks.orEmpty();Page.Library->library;Page.Songs->allTracks;Page.Recent->library.asReversed();Page.Artists,Page.Albums->activeGroup?.let{groupTracks[it]}.orEmpty();Page.Favorites->favorites.toList();Page.History->history;else->emptyList()
-            }).filter{catalog.title(it).contains(query,true)}}
+            val rows=remember(library,favorites,history,page,query,playlists,activePlaylist,downloads,allTracks,groupTracks,activeGroup,activeTag,tags,smart,smartRows,smartSupported){(when(page){
+                Page.Downloads->downloads;Page.Playlists->if(smartSupported)smartRows.orEmpty() else selectedPlaylist?.tracks.orEmpty();Page.Tags->tags.filter { it.tag.equals(activeTag,true) }.map { it.key }.distinct();Page.Library->library;Page.Songs->allTracks;Page.Recent->library.asReversed();Page.Artists,Page.Albums->activeGroup?.let{groupTracks[it]}.orEmpty();Page.Favorites->favorites.toList();Page.History->history;else->emptyList()
+            }).filter{catalog.title(it).contains(query,true) || catalog.song(it)?.artistText?.contains(query,true)==true || catalog.song(it)?.album?.title?.contains(query,true)==true}}
             // Source is only the content page. All refractive surfaces are siblings, not sources.
             Box(Modifier.align(Alignment.CenterStart).offset(x=pane.centerStart.dp).width(mainWidth.dp).fillMaxHeight().padding(bottom=bottomReserve).clip(RoundedCornerShape(16.dp)).hazeSource(haze).background(bg)) {
                 Column(Modifier.fillMaxSize().padding(start=20.dp,end=20.dp,top=20.dp,bottom=12.dp)) {
@@ -364,20 +422,35 @@ fun main() {
                         if(page.catalogRoot==null) Text(page.label,fontSize=32.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
                         var libraryMenu by remember { mutableStateOf(false) }
                         Box { TextButton(onClick={libraryMenu=true}){Text("More")}; DropdownMenu(libraryMenu,{libraryMenu=false}) {
-                            listOf(Page.Library,Page.Playlists,Page.Favorites,Page.History,Page.Replay,Page.Downloads).forEach { dest ->
+                            listOf(Page.Library,Page.Playlists,Page.Favorites,Page.Tags,Page.History,Page.Replay,Page.Downloads).forEach { dest ->
                                 DropdownMenuItem(text={Text(dest.label)},onClick={libraryMenu=false;onPage(dest);query=""})
                             }
                         } }
-                        if(page==Page.Playlists && activePlaylist!=null){TextButton(onClick={activePlaylist=null}){Text("‹ Playlists")}}
+                        if(page==Page.Playlists && activePlaylist!=null){TextButton(onClick={activePlaylist=null;query=""}){Text("‹ Playlists")}}
+                        if(page==Page.Tags && activeTag!=null){TextButton(onClick={activeTag=null;query=""}){Text("‹ Tags")}}
+                        if(smartSupported)TextButton(onClick={editingSmart=selectedPlaylist;smartEditor=true}){Text("Edit rules")}
                         if((page==Page.Artists || page==Page.Albums)&&activeGroup!=null){TextButton(onClick={activeGroup=null;query=""}){Text("‹ All")}}
                         if(page==Page.Library){TextButton(onClick={pick(false)},enabled=!selectingFiles){Text("Add files")};TextButton(onClick={pick(true)},enabled=!selectingFiles){Text("Add folder")}}
                     }
-                    if(page!=Page.Settings && page!=Page.Replay && page.catalogRoot==null && (page!=Page.Playlists || activePlaylist!=null) && (page !in listOf(Page.Artists,Page.Albums) || activeGroup!=null)) {
-                        OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth().padding(vertical=8.dp),placeholder={Text("Search local music")},singleLine=true,shape=RoundedCornerShape(20.dp))
+                    if(page!=Page.Settings && page!=Page.Replay && (page!=Page.Tags || activeTag!=null) && page.catalogRoot==null && (page!=Page.Playlists || activePlaylist!=null) && (page !in listOf(Page.Artists,Page.Albums) || activeGroup!=null)) {
+                        OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth().padding(vertical=8.dp),placeholder={Text("Search title, artist or album")},singleLine=true,shape=RoundedCornerShape(20.dp))
                         Row(verticalAlignment=Alignment.CenterVertically){ Text("${rows.size} tracks",color=secondary,modifier=Modifier.weight(1f)); TextButton(onClick={player.playQueue(rows,0)},enabled=rows.isNotEmpty()){Text("Play all")};TextButton(onClick={player.playQueue(rows.shuffled(),0)},enabled=rows.isNotEmpty()){Text("Shuffle")}}
                     }
                     (storageError ?: message)?.let { Text(it,color=secondary,modifier=Modifier.padding(vertical=5.dp)) }
+                    if(page==Page.Downloads) {
+                        val bytes by produceState<Long?>(null,downloads){value=withContext(Dispatchers.IO){catalog.downloadBytes(downloads)}}
+                        Text(bytes?.let { "${downloads.size} offline tracks · ${"%.1f".format(it/1048576.0)} MB" } ?: "Checking offline storage…",color=secondary)
+                    }
+                    if(smart!=null) Text(when { !smartSupported -> "Some imported rules are not supported on Windows yet. Showing the last saved tracks.";smartError -> "Could not refresh smart playlist.";smartRows==null -> "Refreshing smart playlist…";else -> "Smart playlist · updates from your library" },color=secondary)
                     if(page==Page.Settings) { Box(Modifier.weight(1f).fillMaxWidth()){settingsContent()} }
+                    else if(page==Page.Tags && activeTag==null) {
+                        val groups=tags.groupBy { it.tag.lowercase() }.values.sortedBy { it.first().tag.lowercase() }
+                        LazyColumn { itemsIndexed(groups) { _, group ->
+                            Row(Modifier.fillMaxWidth().clickable { activeTag=group.first().tag;query="" }.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                                Text(group.first().tag,Modifier.weight(1f));Text("${group.size} tracks",color=secondary)
+                            }
+                        } }
+                    }
                     else if(page==Page.Replay) DesktopReplayView(desktopLibrary, store, catalog) { keys, index -> player.playQueue(keys, index) }
                     else if(page in listOf(Page.Artists,Page.Albums)&&activeGroup==null){
                         if(groupTracks.isEmpty()) Text("No saved tracks yet",color=secondary,modifier=Modifier.padding(12.dp))
@@ -390,8 +463,9 @@ fun main() {
                     else if(page==Page.Playlists && activePlaylist==null) {
                         var name by remember {mutableStateOf("")}
                         Row(verticalAlignment=Alignment.CenterVertically){OutlinedTextField(name,{name=it},label={Text("New playlist")},modifier=Modifier.weight(1f));TextButton(onClick={val title=name;mutateLibrary { desktopLibrary.create(title,emptyList()) };name=""},enabled=libraryLoaded && name.isNotBlank()){Text("Create")}}
-                        PlaylistFoldersView(playlists, desktopLibrary, { activePlaylist = it }, { id -> mutateLibrary { desktopLibrary.remove(id) } })
-                    } else if(page.catalogRoot!=null) { catalogStateHolder.SaveableStateProvider(page.name) { val root=page.catalogRoot!!;CataloguePage(catalog,root,player,favorites,::toggleFavorite,reduced,submittedSidebarSearch,sidebarSearchSequence,catalogSessions.getValue(root)) } } else if(rows.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(query.isNotBlank()) "No matching tracks" else "Add local music to get started",color=secondary)}
+                        TextButton(enabled=libraryLoaded,onClick={editingSmart=null;smartEditor=true}){Text("New smart playlist")}
+                        PlaylistFoldersView(playlists, desktopLibrary, folders, selectedFolder, { selectedFolder=it }, { activePlaylist = it;query="" }, { id -> mutateLibrary { desktopLibrary.remove(id) } })
+                    } else if(page.catalogRoot!=null) { catalogStateHolder.SaveableStateProvider(page.name) { val root=page.catalogRoot!!;CataloguePage(catalog,root,player,favorites,::toggleFavorite,reduced,submittedSidebarSearch,sidebarSearchSequence,catalogSessions.getValue(root),{tagTrack=it}) } } else if(rows.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(query.isNotBlank()) "No matching tracks" else "Add local music to get started",color=secondary)}
                     else LazyColumn(Modifier.fillMaxSize()) {
                         itemsIndexed(rows,key={i,path->"$i:$path"}){i,path->
                             var rowMenu by remember(path){mutableStateOf(false)}
@@ -402,11 +476,12 @@ fun main() {
                                     DesktopControl("···","Track actions",{rowMenu=true},size=40)
                                     DropdownMenu(rowMenu,{rowMenu=false}) {
                                         DropdownMenuItem(text={Text(if(path in favorites)"Remove favorite" else "Add to favorites")},onClick={rowMenu=false;toggleFavorite(path)})
+                                        DropdownMenuItem(text={Text("Tags")},onClick={rowMenu=false;tagTrack=path})
                                         DropdownMenuItem(text={Text("Play next")},onClick={rowMenu=false;player.addNext(path)})
                                         DropdownMenuItem(text={Text("Add to queue")},onClick={rowMenu=false;player.appendQueue(path)})
-                                        if(page==Page.Downloads)DropdownMenuItem(text={Text("Remove download")},onClick={rowMenu=false;catalog.removeDownload(path);downloads=catalog.downloaded()})
-                                        playlists.forEach { p->DropdownMenuItem(text={Text("Add to ${p.title}")},onClick={rowMenu=false;mutateLibrary { desktopLibrary.addTrack(p.id,path) }}) }
-                                        if(page==Page.Playlists && activePlaylist!=null)DropdownMenuItem(text={Text("Remove from playlist")},onClick={rowMenu=false;activePlaylist?.let { id->mutateLibrary { desktopLibrary.removeTrack(id,path) } }})
+                                        if(page==Page.Downloads)DropdownMenuItem(text={Text("Remove download")},onClick={rowMenu=false;deleteDownload(path)})
+                                        playlists.filter { it.smart==null }.forEach { p->DropdownMenuItem(text={Text("Add to ${p.title}")},onClick={rowMenu=false;mutateLibrary { desktopLibrary.addTrack(p.id,path) }}) }
+                                        if(page==Page.Playlists && activePlaylist!=null && smart==null)DropdownMenuItem(text={Text("Remove from playlist")},onClick={rowMenu=false;activePlaylist?.let { id->mutateLibrary { desktopLibrary.removeTrack(id,path) } }})
                                     }
                                 }
                             }
@@ -439,11 +514,36 @@ fun main() {
                         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                             destination(Page.Home);destination(Page.Library,"Library");destination(Page.Podcasts)
                             if(labels)Text("LIBRARY",color=secondary,fontSize=10.sp,modifier=Modifier.padding(top=12.dp,start=8.dp,bottom=4.dp))
-                            destination(Page.History);destination(Page.Replay);destination(Page.Recent);destination(Page.Songs,"Songs");destination(Page.Artists);destination(Page.Albums);destination(Page.Downloads);destination(Page.Favorites)
+                            destination(Page.History);destination(Page.Replay);destination(Page.Recent);destination(Page.Songs,"Songs");destination(Page.Artists);destination(Page.Albums);destination(Page.Downloads);destination(Page.Favorites);destination(Page.Tags)
                             if(labels)Row(Modifier.fillMaxWidth().padding(top=12.dp,start=8.dp),verticalAlignment=Alignment.CenterVertically){Text("PLAYLISTS",Modifier.weight(1f),color=secondary,fontSize=10.sp);DesktopControl("+","Create playlist",{activePlaylist=null;onPage(Page.Playlists);query=""},size=32)}
-                            destination(Page.Playlists,"Playlists",page==Page.Playlists&&activePlaylist==null){activePlaylist=null;onPage(Page.Playlists);query=""}
-                            if(labels) playlists.forEach { playlist ->
-                                destination(Page.Playlists,playlist.title,page==Page.Playlists&&activePlaylist==playlist.id){activePlaylist=playlist.id;onPage(Page.Playlists);query=""}
+                            destination(Page.Playlists,"Playlists",page==Page.Playlists&&activePlaylist==null&&selectedFolder==null){activePlaylist=null;selectedFolder=null;onPage(Page.Playlists);query=""}
+                            if(labels) {
+                                val children=folders.groupBy { it.parentId }
+                                val placed=folders.flatMap { it.playlists }.map { it.removePrefix("VL") }.toSet()
+                                val stack=ArrayDeque<Pair<com.prism.music.data.PlaylistFolder,Int>>()
+                                children[null].orEmpty().asReversed().forEach { stack.addLast(it to 0) }
+                                val seen=mutableSetOf<String>()
+                                while(stack.isNotEmpty()) {
+                                    val (folder,depth)=stack.removeLast()
+                                    if(!seen.add(folder.id)) continue
+                                    val opened=folder.id in expandedFolders
+                                    key(folder.id) { Row(Modifier.fillMaxWidth().padding(start=(depth.coerceAtMost(4)*12).dp),verticalAlignment=Alignment.CenterVertically) {
+                                        DesktopControl(if(opened) "▾" else "▸",if(opened) "Collapse folder" else "Expand folder",{
+                                            expandedFolders=if(opened) expandedFolders-folder.id else expandedFolders+folder.id
+                                            store.list("expandedPlaylistFolders",expandedFolders.toList())
+                                        },size=30)
+                                        Text(folder.name,Modifier.weight(1f).clickable { activePlaylist=null;selectedFolder=folder.id;onPage(Page.Playlists);query="" },maxLines=1,overflow=TextOverflow.Ellipsis,color=if(page==Page.Playlists&&activePlaylist==null&&selectedFolder==folder.id)scheme.primary else ink,fontSize=13.sp)
+                                    } }
+                                    if(opened) {
+                                        folder.playlists.mapNotNull { id -> playlists.firstOrNull { com.prism.music.data.PlaylistFolders.samePlaylist(it.id,id) } }.forEach { playlist ->
+                                            key(playlist.id) { Box(Modifier.padding(start=((depth+1).coerceAtMost(4)*12).dp)) { destination(Page.Playlists,playlist.title,page==Page.Playlists&&activePlaylist==playlist.id){activePlaylist=playlist.id;selectedFolder=folder.id;onPage(Page.Playlists);query=""} } }
+                                        }
+                                        children[folder.id].orEmpty().asReversed().forEach { stack.addLast(it to depth+1) }
+                                    }
+                                }
+                                playlists.filter { it.id.removePrefix("VL") !in placed }.forEach { playlist ->
+                                    destination(Page.Playlists,playlist.title,page==Page.Playlists&&activePlaylist==playlist.id){activePlaylist=playlist.id;selectedFolder=null;onPage(Page.Playlists);query=""}
+                                }
                             }
                         }
                         destination(Page.Settings,"Settings")
@@ -485,6 +585,7 @@ fun main() {
                         DropdownMenuItem(text={Text("Queue")},onClick={transportMenu=false;openPanel("queue")})
                         DropdownMenuItem(text={Text("Shuffle upcoming")},onClick={transportMenu=false;player.shuffleUpcoming()},enabled=state.queue.size>1)
                         DropdownMenuItem(text={Text(if(repeat)"Turn repeat off" else "Repeat queue")},onClick={transportMenu=false;repeat=!repeat;player.setRepeat(repeat);store.set("repeat",repeat.toString())})
+                        DropdownMenuItem(text={Text("Tags")},onClick={transportMenu=false;tagTrack=state.path},enabled=state.path!=null)
                         DropdownMenuItem(text={Text("Track actions")},onClick={transportMenu=false;adjustmentsOpen=true;openPanel("now")},enabled=state.path!=null)
                         DropdownMenuItem(text={Text("Audio settings")},onClick={transportMenu=false;onPage(Page.Settings)})
                         Row(Modifier.width(220.dp).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){Text("Volume",fontSize=12.sp);PlayerSlider(volume,{volume=it;player.volume(it.toDouble())},{store.set("volume",volume.toString())},0f..1f,Modifier.weight(1f))}
@@ -607,7 +708,7 @@ fun main() {
                         }
                         if(adjustmentsOpen) AlertDialog(onDismissRequest={adjustmentsOpen=false},title={Text("Track actions")},text={Column(Modifier.fillMaxWidth().heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
                             DesktopKaraokeControls(sing,state.path)
-                            if(state.path!=null){var speedDraft by remember(state.path,state.rate){mutableFloatStateOf(state.rate.toFloat())};var pitchDraft by remember(state.path,state.pitch){mutableFloatStateOf(state.pitch.toFloat())};Text("Playback speed ${"%.2f".format(speedDraft)}×",modifier=Modifier.padding(top=12.dp));Slider(value=speedDraft.coerceIn(.5f,2f),onValueChange={speedDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=.5f..2f);Text("Pitch ${pitchDraft.toInt()} semitones");Slider(value=pitchDraft,onValueChange={pitchDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=-12f..12f,steps=23);TextButton(onClick={saveAdjustment(1.0,0)}){Text("Reset speed and pitch")}; if(state.path?.let(DesktopCatalog::isOnline)==true){ val key=state.path!!; TextButton(enabled=!downloading,onClick={if(key in downloads){catalog.removeDownload(key);downloads=catalog.downloaded()}else scope.launch{downloading=true;try{catalog.download(key);downloads=catalog.downloaded();message="Audio saved offline"}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Download unavailable (${e.javaClass.simpleName})"}finally{downloading=false}}}){Text(if(downloading)"Downloading…" else if(key in downloads)"Remove download" else "Download")}}; if(playlists.isNotEmpty()){var choose by remember{mutableStateOf(false)};Box{TextButton(onClick={choose=true}){Text("Add to playlist")};DropdownMenu(choose,{choose=false}){playlists.forEach { p->DropdownMenuItem(text={Text(p.title)},onClick={state.path?.let{val key=it;mutateLibrary { desktopLibrary.addTrack(p.id,key) }};choose=false})}}}}}
+                            if(state.path!=null){var speedDraft by remember(state.path,state.rate){mutableFloatStateOf(state.rate.toFloat())};var pitchDraft by remember(state.path,state.pitch){mutableFloatStateOf(state.pitch.toFloat())};Text("Playback speed ${"%.2f".format(speedDraft)}×",modifier=Modifier.padding(top=12.dp));Slider(value=speedDraft.coerceIn(.5f,2f),onValueChange={speedDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=.5f..2f);Text("Pitch ${pitchDraft.toInt()} semitones");Slider(value=pitchDraft,onValueChange={pitchDraft=it},onValueChangeFinished={saveAdjustment(speedDraft.toDouble(),pitchDraft.toInt())},valueRange=-12f..12f,steps=23);TextButton(onClick={saveAdjustment(1.0,0)}){Text("Reset speed and pitch")}; if(state.path?.let(DesktopCatalog::isOnline)==true){ val key=state.path!!; TextButton(enabled=!downloading,onClick={if(key in downloads){deleteDownload(key)}else scope.launch{downloading=true;try{catalog.download(key);downloads=catalog.downloaded();message="Audio saved offline"}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Download unavailable (${e.javaClass.simpleName})"}finally{downloading=false}}}){Text(if(downloading)"Downloading…" else if(key in downloads)"Remove download" else "Download")}}; if(playlists.any{it.smart==null}){var choose by remember{mutableStateOf(false)};Box{TextButton(onClick={choose=true}){Text("Add to playlist")};DropdownMenu(choose,{choose=false}){playlists.filter{it.smart==null}.forEach { p->DropdownMenuItem(text={Text(p.title)},onClick={state.path?.let{val key=it;mutateLibrary { desktopLibrary.addTrack(p.id,key) }};choose=false})}}}}}
                         }},confirmButton={TextButton(onClick={adjustmentsOpen=false}){Text("Done")}})
 
                     }

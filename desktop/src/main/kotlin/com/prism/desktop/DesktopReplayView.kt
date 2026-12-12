@@ -82,6 +82,18 @@ internal fun DesktopReplayView(library: DesktopLibrary, store: DesktopStore, cat
         data.songs.isEmpty() -> Text("No recorded listening in this period.")
         else -> {
             val keys = remember(data) { data.songs.map { (id, _) -> if (DesktopCatalog.isVideoId(id)) "ytm:$id" else id } }
+            val listening = remember(data,keys) { keys.zip(data.songs.map { it.second }) }
+            val artistGroups = remember(listening) { replayGroups(listening) { key ->
+                catalog.song(key)?.artists?.firstOrNull()?.takeIf { it.name.isNotBlank() }?.let { artist ->
+                    ReplayGroupKey(artist.id ?: "name:${artist.name.lowercase()}",artist.name)
+                }
+            } }
+            val albumGroups = remember(listening) { replayGroups(listening) { key ->
+                val song=catalog.song(key)
+                song?.album?.takeIf { it.title.isNotBlank() }?.let { album ->
+                    ReplayGroupKey(album.id ?: "title:${album.title.lowercase()}|${song.primaryArtist.lowercase()}",album.title + " · " + song.primaryArtist)
+                }
+            } }
             val peak = data.durations.maxOrNull()?.coerceAtLeast(1L) ?: 1L
             val formatter = remember(period) { DateTimeFormatter.ofPattern(if (period == ReplayPeriod.MONTHS) "MMMM" else "MMM d") }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -98,6 +110,18 @@ internal fun DesktopReplayView(library: DesktopLibrary, store: DesktopStore, cat
                         Text(formatter.format(start), Modifier.width(92.dp))
                         LinearProgressIndicator(progress = { data.durations[index].toFloat() / peak }, modifier = Modifier.weight(1f))
                         Text(duration(data.durations[index]), modifier = Modifier.width(92.dp))
+                    }
+                }
+                if (artistGroups.isNotEmpty()) {
+                    item { Text("Top artists", style=MaterialTheme.typography.titleMedium) }
+                    itemsIndexed(artistGroups.take(20),key={_,g->"artist:${g.id}"}) { _,g ->
+                        Row(Modifier.fillMaxWidth().clickable { play(g.keys,0) }.padding(vertical=8.dp)) { Text(g.label,Modifier.weight(1f));Text(duration(g.milliseconds)) }
+                    }
+                }
+                if (albumGroups.isNotEmpty()) {
+                    item { Text("Top albums", style=MaterialTheme.typography.titleMedium) }
+                    itemsIndexed(albumGroups.take(20),key={_,g->"album:${g.id}"}) { _,g ->
+                        Row(Modifier.fillMaxWidth().clickable { play(g.keys,0) }.padding(vertical=8.dp)) { Text(g.label,Modifier.weight(1f));Text(duration(g.milliseconds)) }
                     }
                 }
                 item { Text("Most listened to", style = MaterialTheme.typography.titleMedium) }

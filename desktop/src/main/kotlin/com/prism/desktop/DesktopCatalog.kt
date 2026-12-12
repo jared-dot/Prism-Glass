@@ -55,7 +55,8 @@ internal class DesktopCatalog(private val store: DesktopStore) {
     fun downloaded():List<String> = store.downloadDirectory().listFiles()?.mapNotNull { f ->
         f.name.removeSuffix(".m4a").takeIf { f.isFile && f.extension=="m4a" && f.length()>0 && isVideoId(it) }?.let { "ytm:$it" }
     }.orEmpty()
-    fun removeDownload(key:String) { if(isOnline(key)) downloadedFile(key).delete() }
+    fun removeDownload(key:String) { if(isOnline(key)) java.nio.file.Files.deleteIfExists(downloadedFile(key).toPath()) }
+    fun downloadBytes(keys:List<String>):Long = keys.distinct().filter(::isOnline).sumOf { downloadedFile(it).length() }
     fun resolve(key: String): String {
         val cached=downloadedFile(key)
         return if(cached.isFile && cached.length()>0) cached.toURI().toASCIIString() else remote(key, false)

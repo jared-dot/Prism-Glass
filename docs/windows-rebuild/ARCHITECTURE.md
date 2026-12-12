@@ -12,3 +12,8 @@
 | Workspace | Main.kt and DesktopWorkspacePolicy place the persistent navigation, center browsing, contextual right pane and full-width bottom transport. DesktopReplayView reads an indexed time range and applies the original Android bucket/habits algorithms. SMTC, tray and device selector bridge to the desktop player. Compare rendered output with APPROVED-WORKSPACE.webp. |
 
 Dependency versions live in the checked-in Gradle and CMake files. The Android and desktop projects intentionally retain different platform services. Keep portable engine changes covered by both consumers.
+
+## Subsequent library integration
+
+`shared/src/commonMain/kotlin/com/prism/music/data/PlaylistFolders.kt` owns hierarchy normalization and moves; `SmartRules.kt` owns the original Android rules and SQL; `TagNames.kt` owns tag name cleanup. Android uses the same rule model/query and preserves its existing UI. Desktop `DesktopLibrary` schema 4 adds folder parents, smart definitions and song tags with migration from earlier schemas; `DesktopSmartLibrary` defines the supported desktop candidate boundary. `DesktopLibraryEditors` and `PlaylistFoldersView` connect to persistence and the existing Main playback flow. The TEMP projection maps actual candidate metadata, downloads, favorites and listening events into the original SmartQuery table shape; it does not synthesize unavailable acoustic/genre/added-time data. DesktopBackup carries portable folder definitions, smart rules and tags; Android portable restore merges the tag subset without replacing existing tags. This is an incremental shared-domain migration, not a replacement database or renderer. No engine, signing, installer identity or tablet geometry migration in this update.
+

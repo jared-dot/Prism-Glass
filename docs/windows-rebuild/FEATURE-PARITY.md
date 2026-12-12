@@ -225,3 +225,17 @@ Final acceptance requires all master-spec capabilities, device validation, signe
 | Status | Requirement |
 |---|---|
 | IN PROGRESS | All existing portable Android features have functional Windows equivalents · All approved additional cross-device features are implemented · The approved Windows workspace is faithfully reproduced · Every visible control performs its intended function · Every supported setting affects the actual corresponding engine · All portable algorithms have a canonical shared implementation where practical · Existing Android phone and tablet behavior remains intact · All platform-appropriate animations are implemented · Native Windows services function correctly · Existing user data survives migration · Playback and audio processing are reliable · Installation and upgrades work correctly · Relevant automated tests pass · Required runtime behavior has been verified · Remaining external restrictions and genuine platform exceptions are explicitly documented |
+
+## Subsequent library organization update (source status)
+
+| Capability | New evidence / remaining boundary |
+|---|---|
+| Nested playlist folders | Parent relationships, cycle checks, persistent desktop tree, move and removal behavior; Android flat UI unchanged. Source integrated; new runtime unverified. |
+| Tags | Shared cleanup, SQLite storage, desktop editing/filtering and portable backup import/export including Android restore. Source integrated; full platform round trip unverified. |
+| Smart playlists | Original shared rules and SQL; desktop candidate projection uses real favorites/downloads/local tracks/tags/history/artist/album. Supported rules and sorts exposed; genre, audio analysis and added-date rules remain unsupported. Imported unsupported definitions retained rather than simulated. |
+| Replay | Actual listening-duration artist/album groups with playable queues where metadata exists; complete personalization and upstream Replay parity remain partial. |
+| Downloads | Storage reporting and removal via existing cache and download path; broader parity remains partial. |
+| Lyrics | Original Kana romanization, no seeking on untimed lines; full romanization, appearance, translation and animation parity remain partial. |
+
+Standalone rule and folder fixtures and actual SmartQuery SQL fixtures passed; full Compose, Room, serialization and JDBC integration require CI and runtime verification. All previous acceptance requirements remain in force.
+

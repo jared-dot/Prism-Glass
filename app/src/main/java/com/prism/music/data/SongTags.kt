@@ -1,5 +1,7 @@
 package com.prism.music.data
 
+import androidx.room.withTransaction
+import com.prism.music.playback.together.fromPeer
 import com.prism.music.data.db.PrismDatabase
 import com.prism.music.data.db.SongEntity
 import com.prism.music.data.db.SongTagEntity
@@ -91,6 +93,24 @@ class TagStore(private val db: PrismDatabase, scope: CoroutineScope, private val
         dao.replaceAll(entries.flatMap { (tag, songs) -> songs.map { SongTagEntity(tag, it.song.id, it.at) } })
     }
 
+    /** Desktop portable backups merge, rather than replacing the Android library. */
+    suspend fun mergePortable(file: TagsFile) = withContext(Dispatchers.IO) {
+        val entries = file.tags.take(5000).mapNotNull { entry ->
+            val tag = clean(entry.tag) ?: return@mapNotNull null
+            tag to entry.songs.take(50000).mapNotNull { tagged ->
+                tagged.song.fromPeer()?.takeUnless { it.isUpload || it.isLocal || it.isRss }?.let { TaggedSong(it,tagged.at.coerceAtLeast(0)) }
+            }
+        }
+        db.withTransaction {
+            val names = dao.names().toMutableList()
+            for ((tag,songs) in entries) {
+                val name = names.firstOrNull { it.equals(tag,ignoreCase=true) } ?: tag.also { names.add(it) }
+                keepSongs(songs.map { it.song }.distinctBy { it.id })
+                songs.distinctBy { it.song.id }.map { SongTagEntity(name,it.song.id,it.at) }.chunked(500).forEach { dao.add(it) }
+            }
+        }
+    }
+
     /** After a restore: the backup's tags ([PENDING]) put in place of these, once. Nothing to do otherwise. */
     suspend fun readPending() = withContext(Dispatchers.IO) {
         val f = File(libraryDir, PENDING)
@@ -111,10 +131,10 @@ class TagStore(private val db: PrismDatabase, scope: CoroutineScope, private val
     companion object {
         /** A backup's tags, at its place among the library's files; read in and removed after a restore. */
         const val PENDING = "tags.json"
-        const val MAX_LENGTH = 40
+        const val MAX_LENGTH = TagNames.MAX_LENGTH
 
         /** A tag as typed, tidied: spaces trimmed and run together, at most [MAX_LENGTH] letters; null when empty. */
-        fun clean(typed: String): String? = typed.trim().replace(Regex("\\s+"), " ").take(MAX_LENGTH).trim().takeIf { it.isNotEmpty() }
+        fun clean(typed: String): String? = TagNames.clean(typed)
 
         /** Songs and files; a feed's episodes come and go with the feed. */
         fun taggable(s: Song) = !s.isRss

@@ -106,7 +106,7 @@ class PrismLibrary(private val dir: File) {
     }
 
     /** The folder goes; its playlists go back to Library's list. */
-    fun deleteFolder(id: String) = change { lib -> lib.copy(folders = lib.folders.filterNot { it.id == id }) }
+    fun deleteFolder(id: String) = change { lib -> lib.copy(folders = PlaylistFolders.remove(lib.folders, id)) }
 
     /** Puts the playlist in [folderId] (out of any other), or out of every folder when it's null. */
     fun moveToFolder(playlistId: String, folderId: String?) = change { lib ->

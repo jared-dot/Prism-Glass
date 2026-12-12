@@ -38,3 +38,8 @@ Branch pushes trigger `.github/workflows/reconstruction-validation.yml`. For a d
 ## Keep intact
 
 The main repair is finished on `6e5eb88c`. Do not reapply patch packages, reset history, repeat the revert or abandon accumulated commits. Never push or create a PR against Yigder/Prism. Preserve signing, app ID, icon, installer upgrade identity and existing user data. Keep Android phone behavior and the tablet's independent browsing pane and integrated Search morph. On Windows preserve the left navigation, independent center and contextual pane, and full-width transport. See [architecture](ARCHITECTURE.md) and [commit history](PROGRESS.md) for source boundaries.
+
+## Normal ChatGPT continuation — library organization and cleanup
+
+The next delivery is based on `ac2bdcd8f492b96e601cf931eeb05defe08cb2c4`. Apply the lightweight manifest-driven update on `windows-reconstruction` only. Do not apply old cumulative ZIPs or repeat the main-branch repair. See [NORMAL-CHAT-CONTINUATION.md](NORMAL-CHAT-CONTINUATION.md) for new APIs, tests, boundaries and next tasks. This delivery is source-integrated, not yet a new successful Gradle or device build.
+
