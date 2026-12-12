@@ -69,8 +69,11 @@ internal class DesktopLibrary(
         if (version == SCHEMA_VERSION) return
         if (version == 0) migrateLegacy(c)
         c.createStatement().use { s ->
-            s.execute("CREATE TABLE folders (id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,created_at INTEGER NOT NULL)")
-            s.execute("CREATE TABLE folder_entries (folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE, ordinal INTEGER NOT NULL, playlist_id TEXT NOT NULL, PRIMARY KEY(folder_id,ordinal))")
+            if (version < 2) {
+                s.execute("CREATE TABLE folders (id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,created_at INTEGER NOT NULL)")
+                s.execute("CREATE TABLE folder_entries (folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE, ordinal INTEGER NOT NULL, playlist_id TEXT NOT NULL, PRIMARY KEY(folder_id,ordinal))")
+            }
+            s.execute("CREATE TABLE spotify_matches (account TEXT NOT NULL, uri TEXT NOT NULL, recording TEXT NOT NULL, PRIMARY KEY(account,uri))")
             s.execute("PRAGMA user_version = $SCHEMA_VERSION")
         }
     }
@@ -287,5 +290,34 @@ internal class DesktopLibrary(
             totals.toList().sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first }),
             listeningHabits(times.indices, zone, times::get, durations::get))
     }
-    private companion object { const val SCHEMA_VERSION = 2 }
+    fun spotifyMatches(account: String, uris: List<String>): Map<String, SpotifyRecordingMatch> = transaction { c ->
+        buildMap {
+            for (batch in uris.chunked(500)) {
+                val slots = batch.joinToString(",") { "?" }
+                c.prepareStatement("SELECT uri,recording FROM spotify_matches WHERE account=? AND uri IN ($slots)").use { s ->
+                    s.setString(1, account)
+                    batch.forEachIndexed { index, uri -> s.setString(index + 2, uri) }
+                    s.executeQuery().use { rows ->
+                        while (rows.next()) put(rows.getString(1), json.decodeFromString(SpotifyRecordingMatch.serializer(), rows.getString(2)))
+                    }
+                }
+            }
+        }
+    }
+
+    fun saveSpotifyMatches(account: String, matches: Map<String, SpotifyRecordingMatch>) {
+        if (matches.isEmpty()) return
+        transaction { c ->
+            c.prepareStatement("INSERT INTO spotify_matches(account,uri,recording) VALUES(?,?,?) ON CONFLICT(account,uri) DO UPDATE SET recording=excluded.recording").use { s ->
+                for ((uri, match) in matches) {
+                    s.setString(1, account)
+                    s.setString(2, uri)
+                    s.setString(3, json.encodeToString(SpotifyRecordingMatch.serializer(), match))
+                    s.addBatch()
+                }
+                s.executeBatch()
+            }
+        }
+    }
+    private companion object { const val SCHEMA_VERSION = 3 }
 }

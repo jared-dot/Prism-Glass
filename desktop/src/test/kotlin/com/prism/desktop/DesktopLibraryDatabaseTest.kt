@@ -69,6 +69,7 @@ class DesktopLibraryDatabaseTest {
         DriverManager.getConnection("jdbc:sqlite:${db.absolutePath}").use { c ->
             c.createStatement().use { s ->
                 s.execute("DROP TABLE folder_entries")
+                s.execute("DROP TABLE spotify_matches")
                 s.execute("DROP TABLE folders")
                 s.execute("PRAGMA user_version=1")
             }

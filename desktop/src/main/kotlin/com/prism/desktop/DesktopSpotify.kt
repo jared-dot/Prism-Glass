@@ -16,7 +16,8 @@ import java.util.concurrent.TimeUnit
 import com.sun.net.httpserver.HttpServer
 
 /** Original Prism OAuth, API pacing, pagination and sure-match policy, with desktop platform boundaries. */
-internal class DesktopSpotify(private val store: SpotifyStore, private val catalog: DesktopCatalog) {
+internal class DesktopSpotify(private val store: SpotifyStore, private val catalog: DesktopCatalog, desktopLibrary: DesktopLibrary) {
+    private val recordings = SpotifyImportMatches(desktopLibrary)
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(15,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).callTimeout(45,TimeUnit.SECONDS).build()
     private val api = SpotifyApi(http,store)
@@ -64,7 +65,7 @@ internal class DesktopSpotify(private val store: SpotifyStore, private val catal
     }
     suspend fun disconnect()=gate.withLock {withContext(Dispatchers.IO){store.clearTokens()}}
     suspend fun playlists():List<SpotifyPlaylist> = gate.withLock {withContext(Dispatchers.IO){library.playlists(100)}}
-    suspend fun importSelected(selected: SpotifyPlaylist?, likes:Boolean, recent:Boolean, top:Boolean, progress:(String)->Unit):Imported=gate.withLock {withContext(Dispatchers.IO){
+    suspend fun importSelected(selected: SpotifyPlaylist?, likes:Boolean, recent:Boolean, top:Boolean, review:suspend (List<SpotifyReviewItem>)->Map<String,String>, progress:(String)->Unit):Imported=gate.withLock {withContext(Dispatchers.IO){
         check(store.connected){"Connect Spotify first"}
         val saved=if(likes)library.savedTracks(5000).take(5000) else emptyList()
         val plays=if(recent)SpotifyParse.recentlyPlayed(api.get("/me/player/recently-played",mapOf("limit" to "50")))else emptyList()
@@ -72,15 +73,12 @@ internal class DesktopSpotify(private val store: SpotifyStore, private val catal
         val items=if(selected!=null)library.playlistItems(selected.id,100)else emptyList()
         val matcher=TrackMatcher { q -> catalog.music.search(q,SearchFilter.SONGS).items.filterIsInstance<SongItem>().map{it.song} }
         val all=(items+saved.map{it.track}+plays.map{it.track}+topTracks).distinctBy{it.uri}
-        val matched=linkedMapOf<String,String>()
-        for((index,track) in all.withIndex()) {
-            currentCoroutineContext().ensureActive()
-            progress("Matching ${index+1} of ${all.size}")
-            val result=matcher.match(TrackToMatch(track.title,track.artist,track.album,track.durationMs,0,track.isrc))
-            if(result.status==MatchStatus.SURE) result.song?.let { song ->
-                withContext(Dispatchers.IO){catalog.rememberSongs(listOf(song)).firstOrNull()}?.let{matched[track.uri]=it}
-            }
-        }
+        val accountId = requireNotNull(store.userId) { "Reconnect Spotify to identify this account" }
+        val recordingsByUri = recordings.resolve(accountId, all, { track ->
+            matcher.match(TrackToMatch(track.title, track.artist, track.album, track.durationMs, 0, track.isrc))
+        }, review, progress)
+        val accepted = catalog.rememberSongs(recordingsByUri.values.distinctBy { it.id }).toSet()
+        val matched = recordingsByUri.mapValues { "ytm:${it.value.id}" }.filterValues { it in accepted }
         fun keys(tracks:List<SpotifyTrack>)=tracks.mapNotNull{matched[it.uri]}.distinct()
         val now=System.currentTimeMillis()
         // Explicit import only: never infer elapsed listening time or remove existing local likes.

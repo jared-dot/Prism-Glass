@@ -271,7 +271,7 @@ fun main() {
     }
     val storageError by store.persistenceError.collectAsState()
     val spotify by produceState<DesktopSpotify?>(null,store,catalog) {
-        value=withContext(Dispatchers.IO){runCatching{DesktopSpotify(com.prism.music.data.spotify.SpotifyStore(store.spotifyCredentialFile()),catalog)}.getOrNull()}
+        value=withContext(Dispatchers.IO){runCatching{DesktopSpotify(com.prism.music.data.spotify.SpotifyStore(store.spotifyCredentialFile()),catalog,desktopLibrary)}.getOrNull()}
     }
     val settingsContent: @Composable () -> Unit = {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -322,7 +322,7 @@ fun main() {
                                 playlists=withContext(Dispatchers.IO){desktopLibrary.merge(imported.playlists)};libraryLoaded=true
                                 favorites=favorites+imported.favorites;store.list("favorites",favorites.toList())
                                 history=(imported.history+history).distinct();store.list("history",history)
-                                message="Spotify import: ${imported.matched} sure matches, ${imported.unmatched} unresolved."
+                                message="Spotify import: ${imported.matched} matched, ${imported.unmatched} unresolved."
                             } finally {libraryMutationLock.unlock()}
                         }
                         Text("Windows development port · YouTube Music account sign-in and advanced Android DSP are still being ported.",color=secondary)
